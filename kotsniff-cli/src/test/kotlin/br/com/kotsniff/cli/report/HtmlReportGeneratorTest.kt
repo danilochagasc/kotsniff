@@ -1,6 +1,11 @@
 package br.com.kotsniff.cli.report
 
 import br.com.kotsniff.cli.TestReports
+import br.com.kotsniff.cli.models.FailedFile
+import br.com.kotsniff.core.enums.ExclusionReason
+import br.com.kotsniff.core.enums.TestSmell
+import br.com.kotsniff.core.models.CodeLocation
+import br.com.kotsniff.core.models.ExcludedCandidate
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -84,11 +89,9 @@ class HtmlReportGeneratorTest :
                 val html = output.readText()
 
                 html shouldContain "id=\"file-f0\""
-                html shouldContain "class=\"file-btn\""
-                html shouldContain "class=\"smell-list\""
-                html shouldContain "class=\"smell-link\""
                 html shouldContain "class=\"code-wrap\""
-                html shouldContain "class=\"line hit\" data-line=\"3\""
+                html shouldContain "class=\"line hit starts\" data-line=\"3\""
+                html shouldContain "class=\"line\" data-line=\"2\""
                 html shouldContain "id=\"prevBtn\""
                 html shouldContain "id=\"nextBtn\""
                 html shouldContain "class=\"code\""
@@ -122,18 +125,67 @@ class HtmlReportGeneratorTest :
                 val html = output.readText()
 
                 html shouldContain "lines omitted"
-                html shouldContain "class=\"line hit\" data-line=\"25\""
+                html shouldContain "class=\"line hit starts\" data-line=\"25\""
                 html shouldNotContain "data-line=\"1\""
             } finally {
                 deleteRecursively(dir)
             }
         }
 
+        test("every exclusion is listed with its reason, test and source, apart from the findings") {
+            val dir = newProject("Sample.kt" to fiveLineFile(), "Helper.kt" to fiveLineFile())
+            try {
+                val finding = TestReports.diagnostic(path = "Sample.kt", line = 2)
+                val excluded =
+                    ExcludedCandidate(
+                        ruleId = TestSmell.UNKNOWN_TEST,
+                        reason = ExclusionReason.ASSERTION_IN_HELPER,
+                        explanation = "The assertion is made by 'check'.",
+                        location = CodeLocation("Sample.kt", 4, 1, 5, 2),
+                        codeSnippet = "line 4",
+                        testBlock = TestReports.block("uses <helper>"),
+                        relatedLocations = listOf(CodeLocation("Sample.kt", 1, 1, 1), CodeLocation("Helper.kt", 3, 1, 3)),
+                    )
+                val output = File.createTempFile("kotsniff-html", ".html").apply { deleteOnExit() }
+                HtmlReportGenerator().generate(TestReports.of(listOf(finding), listOf(excluded)), output, dir)
+                val html = output.readText()
+
+                html shouldContain "data-idx=\"0\" data-kind=\"finding\""
+                html shouldContain "data-idx=\"1\" data-kind=\"excluded\""
+                html shouldContain "data-reason=\"ASSERTION_IN_HELPER\""
+                html shouldContain "The assertion is made by &#39;check&#39;."
+                html shouldContain "uses &lt;helper&gt;"
+                // The line of an exclusion can be selected, but it is not marked as a smell.
+                html shouldContain "class=\"line starts\" data-line=\"4\""
+                // The related places can be opened, also in a file without entries.
+                html shouldContain "data-jump=\"f1\" data-start=\"1\""
+                html shouldContain "data-jump=\"f0\" data-start=\"3\""
+                html shouldContain "id=\"file-f0\""
+
+                // With snippets only, their source is not in the report: they are not links.
+                HtmlReportGenerator(HtmlReportGenerator.SourceMode.SNIPPET)
+                    .generate(TestReports.of(listOf(finding), listOf(excluded)), output, dir)
+                output.readText() shouldContain "<code title=\"Helper.kt\">Helper.kt:3</code>"
+                output.readText() shouldNotContain "id=\"file-f0\""
+            } finally {
+                deleteRecursively(dir)
+            }
+        }
+
+        test("the policy blocks the network, and files that failed are listed") {
+            val report = TestReports.of(emptyList()).copy(failedFiles = listOf(FailedFile("src/<Broken>.kt", "syntax error")))
+            val output = File.createTempFile("kotsniff-html", ".html").apply { deleteOnExit() }
+            HtmlReportGenerator().generate(report, output, output.parentFile)
+            val html = output.readText()
+            html shouldContain "default-src 'none'"
+            html shouldContain "src/&lt;Broken&gt;.kt"
+        }
+
         test("falls back to snippets when the source is unavailable") {
             val report = TestReports.single(TestReports.diagnostic(path = "missing/Nope.kt"))
             val output = File.createTempFile("kotsniff-html", ".html").apply { deleteOnExit() }
             HtmlReportGenerator().generate(report, output, output.parentFile)
-            output.readText() shouldContain "source unavailable"
+            output.readText() shouldContain "source is unavailable"
         }
     })
 

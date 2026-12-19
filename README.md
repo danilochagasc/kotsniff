@@ -307,14 +307,17 @@ Strikt 0.34.1, Mockito 5.14.2 and kotlinx.coroutines 1.8.1.
 ## Reports
 
 - **Console** – summary and, with `--show-details`, per-finding output.
-- **JSON** – versioned schema consumed programmatically; the only format with every exclusion.
+- **JSON** – versioned schema consumed programmatically, with the complete data.
 - **Markdown / text** – human-readable artefacts.
-- **HTML** – a single, self-contained file (no network required) with a view per file and a
-  searchable list.
+- **HTML** – a single, self-contained file (no network required) with three pages: an overview,
+  the findings and the exclusions. The lists can be searched, filtered and grouped by file or
+  smell, next to the source; every entry has its own address (`report.html#finding-12`). There
+  are a light and a dark theme and keyboard shortcuts (press `?`).
 - **SARIF 2.1.0** – interoperability with code-scanning tools and IDEs.
 
-All formats are produced from the same model. Exclusions are summarised by rule and reason
-in the formats meant for reading. Two runs on the same input differ only in the elapsed time.
+All formats are produced from the same model. Exclusions are listed one by one in JSON
+and HTML, and summarised by rule and reason in the others meant for reading. Two runs on the
+same input differ only in the elapsed time.
 
 **Instance and occurrence.** An *instance* is a test block with a smell; it groups all the
 *occurrences* of that smell in the block. They are always reported separately.
