@@ -2,14 +2,18 @@ package br.com.kotsniff.cli.report
 
 import br.com.kotsniff.cli.models.Report
 import br.com.kotsniff.core.enums.Severity
+import br.com.kotsniff.core.models.CodeLocation
+import br.com.kotsniff.core.models.Diagnostic
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.io.File
+import java.net.URI
 
 /**
  * Generates a SARIF 2.1.0 report for interoperability with code-scanning tools
@@ -31,7 +35,7 @@ class SarifReportGenerator : ReportGenerator {
             buildJsonObject {
                 put("name", "KotSniff")
                 put("version", report.toolVersion)
-                put("informationUri", "https://github.com/kotsniff")
+                put("informationUri", "https://github.com/danilochagasc/kotsniff")
                 putJsonArray("rules") {
                     usedRules.forEach { rule ->
                         add(
@@ -55,22 +59,12 @@ class SarifReportGenerator : ReportGenerator {
                             put("level", sarifLevel(smell.severity))
                             putJsonObject("message") { put("text", smell.message) }
                             putJsonArray("locations") {
-                                add(
-                                    buildJsonObject {
-                                        putJsonObject("physicalLocation") {
-                                            putJsonObject("artifactLocation") {
-                                                put("uri", smell.location.filePath.replace('\\', '/'))
-                                            }
-                                            putJsonObject("region") {
-                                                put("startLine", smell.location.line)
-                                                put("startColumn", smell.location.column)
-                                                put("endLine", smell.location.endLine)
-                                                put("endColumn", smell.location.endColumn)
-                                            }
-                                        }
-                                    },
-                                )
+                                add(location(smell.location))
                             }
+                            if (smell.relatedLocations.isNotEmpty()) {
+                                putJsonArray("relatedLocations") { smell.relatedLocations.forEach { add(location(it)) } }
+                            }
+                            put("properties", properties(smell))
                         },
                     )
                 }
@@ -85,6 +79,32 @@ class SarifReportGenerator : ReportGenerator {
                         buildJsonObject {
                             putJsonObject("tool") { put("driver", driver) }
                             put("results", results)
+                            putJsonObject("properties") {
+                                put("instances", report.instances)
+                                put("occurrences", report.occurrences)
+                                report.toolCommit?.let { put("toolCommit", it) }
+                                putJsonArray("failedFiles") {
+                                    report.failedFiles.forEach { failed ->
+                                        add(
+                                            buildJsonObject {
+                                                put("file", failed.filePath)
+                                                put("reason", failed.reason)
+                                            },
+                                        )
+                                    }
+                                }
+                                putJsonArray("excludedCandidates") {
+                                    ReportSummary.exclusions(report).forEach { (rule, reason, count) ->
+                                        add(
+                                            buildJsonObject {
+                                                put("ruleId", rule.name)
+                                                put("reason", reason.name)
+                                                put("count", count)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         },
                     )
                 }
@@ -92,6 +112,32 @@ class SarifReportGenerator : ReportGenerator {
 
         outputFile.writeText(json.encodeToString(sarif))
     }
+
+    /** SARIF requires a URI: spaces, accents and reserved characters of the path are percent-encoded. */
+    private fun uriReference(path: String): String = URI(null, null, path.replace('\\', '/'), null).toASCIIString()
+
+    private fun location(location: CodeLocation): JsonObject =
+        buildJsonObject {
+            putJsonObject("physicalLocation") {
+                putJsonObject("artifactLocation") { put("uri", uriReference(location.filePath)) }
+                putJsonObject("region") {
+                    put("startLine", location.line)
+                    put("startColumn", location.column)
+                    put("endLine", location.endLine)
+                    put("endColumn", location.endColumn)
+                }
+            }
+        }
+
+    /** The block of the finding and its metadata, in the property bag SARIF reserves for tools. */
+    private fun properties(smell: Diagnostic): JsonObject =
+        buildJsonObject {
+            smell.testBlock?.let { block ->
+                put("testBlock", block.id)
+                block.disabledBy?.let { put("disabledBy", it.name) }
+            }
+            smell.metadata.forEach { (key, value) -> put(key, value) }
+        }
 
     private fun sarifLevel(severity: Severity): String =
         when (severity) {

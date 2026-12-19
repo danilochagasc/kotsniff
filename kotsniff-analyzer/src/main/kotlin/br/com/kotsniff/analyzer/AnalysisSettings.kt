@@ -8,21 +8,22 @@ import br.com.kotsniff.core.enums.TestSmell
  * User-facing configuration for a single analysis run.
  *
  * @property disabledRules Rules that should not run.
- * @property maxAssertions Maximum assertions allowed per test block before
- *   `ASSERTION_ROULETTE` is reported.
- * @property reportDelay Whether `delay(...)` calls are reported as `SLEEPY_TEST`.
- *   Disabled by default because `delay` is common in legitimate coroutine tests.
+ * @property reportDelay Whether `delay(...)` calls are analysed by `SLEEPY_TEST`. Enabled by default:
+ *   each wait is classified, so delays that only simulate a slow operation are excluded.
  * @property allowedNumbers The effective allowlist of numeric literals reported
  *   as *not* magic. Defaults to [NumericLiterals.DEFAULT_ALLOWED]. The CLI
  *   composes it by adding user-provided values (`--allowed-number` / config) to
  *   the defaults.
  * @property severityOverrides Per-rule severity overrides. Rules absent from the
  *   map keep their [TestSmell.defaultSeverity].
+ * @property assertionFunctions Additional functions that make assertions, by simple name
+ *   (`checkThat`) or qualified name (`com.acme.testing.checkThat`). Meant for libraries whose
+ *   sources are not analysed.
  */
 data class AnalysisSettings(
     val disabledRules: Set<TestSmell> = emptySet(),
-    val maxAssertions: Int = 3,
-    val reportDelay: Boolean = false,
+    val reportDelay: Boolean = true,
     val allowedNumbers: Set<String> = NumericLiterals.DEFAULT_ALLOWED,
     val severityOverrides: Map<TestSmell, Severity> = emptyMap(),
+    val assertionFunctions: Set<String> = emptySet(),
 )

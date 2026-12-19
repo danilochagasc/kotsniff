@@ -69,12 +69,7 @@ class HtmlReportGeneratorTest :
 
         test("handles an empty report") {
             val report =
-                TestReports.single(TestReports.diagnostic()).copy(
-                    smellsFound = 0,
-                    smells = emptyList(),
-                    smellsByType = emptyMap(),
-                    severityCounts = emptyMap(),
-                )
+                TestReports.of(emptyList())
             val output = File.createTempFile("kotsniff-html", ".html").apply { deleteOnExit() }
             HtmlReportGenerator().generate(report, output, output.parentFile)
             output.readText() shouldContain "No test smells found"

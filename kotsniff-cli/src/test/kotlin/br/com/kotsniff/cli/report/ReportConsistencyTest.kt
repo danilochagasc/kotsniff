@@ -1,7 +1,11 @@
 package br.com.kotsniff.cli.report
 
 import br.com.kotsniff.cli.TestReports
+import br.com.kotsniff.cli.models.FailedFile
+import br.com.kotsniff.core.enums.ExclusionReason
 import br.com.kotsniff.core.enums.Severity
+import br.com.kotsniff.core.enums.TestSmell
+import br.com.kotsniff.core.models.ExcludedCandidate
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -58,6 +62,48 @@ class ReportConsistencyTest :
             htmlFile.readText() shouldContain "Conditional Test Logic"
         }
 
+        test("instances group the occurrences of a smell in a block; every format states the same totals") {
+            val inFirst = listOf(3, 4).map { TestReports.diagnostic(line = it).copy(testBlock = TestReports.block("first")) }
+            val inSecond = TestReports.diagnostic(line = 9).copy(testBlock = TestReports.block("second", line = 8))
+            val excluded =
+                ExcludedCandidate(
+                    ruleId = TestSmell.SLEEPY_TEST,
+                    reason = ExclusionReason.SIMULATED_DURATION,
+                    explanation = "run by a stub",
+                    location = inSecond.location,
+                    codeSnippet = "delay(1)",
+                )
+            val grouped = TestReports.of(inFirst + inSecond, listOf(excluded))
+            grouped.instances shouldBe 2
+            grouped.occurrences shouldBe 3
+            grouped.smellInstances.map { it.occurrences } shouldBe listOf(2, 1)
+            grouped.rules.single { it.ruleId == TestSmell.SLEEPY_TEST }.excluded shouldBe 1
+
+            listOf(MarkdownReportGenerator(), TextReportGenerator(), HtmlReportGenerator()).forEach { generator ->
+                val file = tempFile(".out")
+                generator.generate(grouped, file, file.parentFile)
+                val text = file.readText()
+                text shouldContain "2 instance(s) (one per test block and smell), 3 occurrence(s)"
+                text shouldContain "Candidates excluded by a rule: 1"
+                text shouldContain "SIMULATED_DURATION"
+                text shouldContain "first"
+            }
+            val sarif = tempFile(".sarif")
+            SarifReportGenerator().generate(grouped, sarif, sarif.parentFile)
+            val run =
+                Json
+                    .parseToJsonElement(sarif.readText())
+                    .jsonObject["runs"]!!
+                    .jsonArray[0]
+                    .jsonObject
+            run["properties"]!!.jsonObject["instances"]!!.jsonPrimitive.content shouldBe "2"
+            run["results"]!!
+                .jsonArray[0]
+                .jsonObject["properties"]!!
+                .jsonObject["testBlock"]!!
+                .jsonPrimitive.content shouldBe "src/Test.kt::Sample::first"
+        }
+
         test("SARIF URIs use forward slashes for Windows paths") {
             val sarifFile = tempFile(".sarif")
             SarifReportGenerator().generate(report, sarifFile, sarifFile.parentFile)
@@ -75,6 +121,26 @@ class ReportConsistencyTest :
                     .jsonPrimitive.content
             uri shouldBe "src/main/kotlin/Windows.kt"
             uri shouldNotContain "\\"
+        }
+
+        test("Markdown keeps names with markup and snippets with backticks intact") {
+            val diagnostic =
+                TestReports
+                    .diagnostic(snippet = "val md = \"\"\"\n```kotlin\n\"\"\"")
+                    .copy(message = "Test '<b>x</b>' waits", testBlock = TestReports.block("<b>x</b>\n  y"))
+            val file = tempFile(".md")
+            MarkdownReportGenerator().generate(TestReports.single(diagnostic), file, file.parentFile)
+            val text = file.readText()
+            text shouldContain "Test '&lt;b>x&lt;/b>' waits"
+            text shouldContain "Block: &lt;b>x&lt;/b> y\n"
+            text.lines().count { it.startsWith("````") } shouldBe 2
+        }
+
+        test("SARIF lists the files that could not be analysed") {
+            val failed = report.copy(failedFiles = listOf(FailedFile("src/Broken.kt", "syntax error")))
+            val file = tempFile(".sarif")
+            SarifReportGenerator().generate(failed, file, file.parentFile)
+            file.readText() shouldContain "src/Broken.kt"
         }
 
         test("HTML escapes the source, message and path for hostile content") {

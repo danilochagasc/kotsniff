@@ -1,175 +1,454 @@
 package br.com.kotsniff.analyzer.visitors
 
-import br.com.kotsniff.analyzer.utils.TestDslKeywords
+import br.com.kotsniff.analyzer.index.CallSites
+import br.com.kotsniff.analyzer.index.CallSites.simpleName
+import br.com.kotsniff.analyzer.index.FileSummarizer
+import br.com.kotsniff.analyzer.index.FileSummary
+import br.com.kotsniff.analyzer.index.ProjectIndex
+import br.com.kotsniff.analyzer.index.SpecResolution
+import br.com.kotsniff.analyzer.utils.calleeName
+import br.com.kotsniff.analyzer.utils.explicitReceiver
+import br.com.kotsniff.analyzer.utils.toCodeLocation
+import br.com.kotsniff.analyzer.utils.trailingLambda
+import br.com.kotsniff.analyzer.utils.unwrapped
+import br.com.kotsniff.analyzer.vocabulary.KotestDsl
+import br.com.kotsniff.analyzer.vocabulary.SpecStyle
+import br.com.kotsniff.core.models.BlockKind
+import br.com.kotsniff.core.models.DisabledBy
+import br.com.kotsniff.core.models.TestBlockInfo
+import org.jetbrains.kotlin.psi.KtAnnotated
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtDeclaration
+import org.jetbrains.kotlin.psi.KtElement
+import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
+import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
-import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtStringTemplateExpression
+import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtTreeVisitorVoid
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 
 /**
- * A PSI tree visitor that identifies Kotest test blocks across multiple Spec styles.
+ * A PSI tree visitor that identifies Kotest blocks across the ten specification styles.
  *
- * Traverses the AST looking for classes that extend a Kotest spec type (directly
- * or through a base class declared in the same file), then extracts test block
- * names and bodies from within those classes.
+ * A block is looked for only inside a Kotest specification (a class that extends one of the Kotest
+ * styles, directly or through project classes found in the index), inside a test factory
+ * (`funSpec { }`) or inside an extension function of a specification (`fun FunSpec.shared() { }`). The style decides which names declare a block; see [SpecStyle].
  *
- * Supported patterns:
- * - **StringSpec**: `"test name" { body }` (string-invoke pattern)
- * - **FunSpec**: `test("name") { body }`, `context("name") { body }`
- * - **BehaviorSpec**: `given/when/then("name") { body }`
- * - **DescribeSpec**: `describe/context/it("name") { body }`
- * - **FeatureSpec**: `feature/scenario("name") { body }`
- * - **ShouldSpec**: `should("name") { body }`
- * - **ExpectSpec**: `expect("name") { body }`
- * - **FreeSpec**: `"name" - { body }`
- * - **WordSpec**: `"name" should { body }`, `"name" When { body }`
- * - **AnnotationSpec**: Methods annotated with `@Test`
+ * Supported forms, in all styles that have them:
+ * - `test("name") { }`, `"name" { }`, `"name" - { }`, `"name" should { }`;
+ * - the same with a configuration: `test("name").config(...) { }`, `"name".config(...) - { }`;
+ * - data-driven blocks: `withData(...) { }`, a container if it declares blocks and a test otherwise;
+ * - methods annotated with `@Test`, in AnnotationSpec.
+ *
+ * When the style is unknown (the base class is not in the analysed sources), every style's names are
+ * accepted, but only if the declaration has a name given as text.
+ *
+ * A leaf test cannot declare other tests in Kotest, so nothing is extracted from inside one. This is
+ * what keeps `expect(value) { }` of kotlin.test apart from ExpectSpec's `expect("name") { }`.
+ *
+ * @param index Index of the project; by default, an index with only the visited file.
  */
-class KotestBlockExtractor : KtTreeVisitorVoid() {
-    private val _foundTests = mutableListOf<KotestBlock>()
+class KotestBlockExtractor(
+    private val index: ProjectIndex? = null,
+    private val summary: FileSummary? = null,
+) : KtTreeVisitorVoid() {
+    private val blocks = mutableListOf<KotestBlock>()
+    private val specs = mutableListOf<KotestBlock>()
+    private val usedIds = mutableSetOf<String>()
 
-    /** The list of test blocks discovered during traversal. */
-    val foundTests: List<KotestBlock> get() = _foundTests.toList()
+    /** Containers and tests, in source order (a container comes before its content). */
+    val foundTests: List<KotestBlock> get() = blocks.toList()
 
-    private var specDepth = 0
+    /** Specification classes that were found, whether or not they declare tests. */
+    val foundSpecs: List<KotestBlock> get() = specs.toList()
 
-    /** Simple names of classes in the current file that are Kotest specs. */
-    private val localSpecNames = mutableSetOf<String>()
+    private lateinit var file: FileSummary
+    private lateinit var project: ProjectIndex
+    private var context: Context? = null
+
+    /** The specification or factory being visited and the containers opened so far. */
+    private data class Context(
+        val spec: String,
+        val style: SpecStyle?,
+        val specDisabled: Boolean = false,
+        val containers: List<KotestBlock> = emptyList(),
+        val hasVirtualTime: Boolean = false,
+    )
 
     override fun visitKtFile(file: KtFile) {
-        localSpecNames.addAll(resolveSpecNames(file))
+        this.file = summary ?: FileSummarizer().summarize(file, file.name)
+        project = index ?: ProjectIndex(listOf(this.file))
         super.visitKtFile(file)
     }
 
-    /**
-     * Resolves which classes of a file are specs, including classes that extend
-     * another spec declared in the same file (transitive inheritance).
-     */
-    private fun resolveSpecNames(file: KtFile): Set<String> {
-        val classes = file.collectDescendantsOfType<KtClassOrObject>()
-        val supersByClass =
-            classes
-                .mapNotNull { klass ->
-                    val name = klass.name ?: return@mapNotNull null
-                    name to
-                        klass.superTypeListEntries.mapNotNull { entry ->
-                            entry.typeReference
-                                ?.text
-                                ?.substringBefore("<")
-                                ?.substringAfterLast('.')
-                                ?.trim()
-                        }
-                }.toMap()
-
-        val specNames = mutableSetOf<String>()
-        var changed = true
-        while (changed) {
-            changed = false
-            for ((name, supers) in supersByClass) {
-                if (name in specNames) continue
-                if (supers.any { TestDslKeywords.looksLikeSpecName(it) || it in specNames }) {
-                    specNames.add(name)
-                    changed = true
-                }
-            }
-        }
-        return specNames
-    }
-
     override fun visitClassOrObject(classOrObject: KtClassOrObject) {
-        val isSpec = classOrObject.name in localSpecNames
-
-        if (isSpec) {
-            specDepth++
-            super.visitClassOrObject(classOrObject)
-            specDepth--
-        } else {
-            // Calls inside a non-spec class (even if nested in a spec) are not tests.
-            val previous = specDepth
-            specDepth = 0
-            super.visitClassOrObject(classOrObject)
-            specDepth = previous
-        }
-    }
-
-    override fun visitCallExpression(expression: KtCallExpression) {
-        if (specDepth > 0) {
-            tryExtractTestBlock(expression)
-        }
-        super.visitCallExpression(expression)
-    }
-
-    override fun visitBinaryExpression(expression: KtBinaryExpression) {
-        if (specDepth > 0) {
-            tryExtractFromBinaryExpression(expression)
-        }
-        super.visitBinaryExpression(expression)
+        val path = CallSites.classPath(classOrObject)
+        val type = path?.let { project.findClass(it, file) }
+        val resolution = type?.let(project::specOf)
+        // Calls inside a class that is not a specification (even if nested in one) are not tests.
+        val specContext =
+            if (type != null && resolution != null) {
+                val enablement = BlockConfiguration.enablementOf(classOrObject)
+                Context(
+                    spec = type.qualifiedName,
+                    style = (resolution as? SpecResolution.Known)?.style,
+                    specDisabled = enablement is Enablement.Disabled,
+                    hasVirtualTime = BlockConfiguration.virtualTimeOf(classOrObject) == true,
+                ).also { specs.add(specBlock(classOrObject, it, enablement)) }
+            } else {
+                null
+            }
+        within(specContext) { super.visitClassOrObject(classOrObject) }
     }
 
     override fun visitNamedFunction(function: KtNamedFunction) {
-        if (specDepth > 0) {
-            tryExtractFromNamedFunction(function)
+        val shared = if (context == null) extensionContext(function) else null
+        if (shared != null) {
+            within(shared) { super.visitNamedFunction(function) }
+            return
         }
-        super.visitNamedFunction(function)
-    }
-
-    private fun tryExtractFromNamedFunction(function: KtNamedFunction) {
-        val hasTestAnnotation = function.annotationEntries.any { it.shortName?.asString() == "Test" }
-        if (hasTestAnnotation) {
-            val name = function.name ?: return
-            val body = function.bodyExpression ?: return
-            _foundTests.add(KotestBlock(name, body, function, isTerminal = true))
+        val current = context
+        val body = function.bodyExpression
+        val isTest =
+            current != null &&
+                (current.style == null || current.style == SpecStyle.ANNOTATION) &&
+                function.annotationEntries.any { it.shortName?.asString() == KotestDsl.TEST_ANNOTATION }
+        if (isTest && body != null) {
+            val name = function.name.orEmpty()
+            val enablement = BlockConfiguration.enablementOf(function as KtAnnotated)
+            declare(Declaration(name, body, function, Form.TEST, enablement)) { super.visitNamedFunction(function) }
+        } else {
+            super.visitNamedFunction(function)
         }
     }
 
-    private fun tryExtractFromBinaryExpression(expression: KtBinaryExpression) {
-        val operation = expression.operationReference.text
-        if (operation !in TestDslKeywords.BINARY_CONTAINER_OPERATORS) return
-
-        val left = expression.left?.text?.removeSurrounding("\"") ?: return
-        val right = expression.right ?: return
-
-        // Kotest DSL blocks always have a lambda on the right side
-        if (right !is KtLambdaExpression) return
-
-        // Infix forms (`"name" - { }`, `"name" should { }`, `"name" When { }`) are
-        // always containers; WordSpec/FreeSpec leaves are plain string-invokes.
-        _foundTests.add(KotestBlock(left, right, expression, isTerminal = false))
+    override fun visitBinaryExpression(expression: KtBinaryExpression) {
+        val declaration = context?.let { infixDeclaration(expression, it) }
+        visit(declaration) { super.visitBinaryExpression(expression) }
     }
 
-    private fun tryExtractTestBlock(expression: KtCallExpression) {
-        val callee = expression.calleeExpression ?: return
+    override fun visitQualifiedExpression(expression: KtQualifiedExpression) {
+        val declaration = context?.let { configuredDeclaration(expression, it) }
+        visit(declaration) { super.visitQualifiedExpression(expression) }
+    }
 
-        // The test body is always the trailing lambda: test("name") { body }
-        val lambda = expression.lambdaArguments.firstOrNull()?.getLambdaExpression() ?: return
+    override fun visitCallExpression(expression: KtCallExpression) {
+        val factory = factoryStyle(expression)
+        if (factory != null) {
+            within(Context(factoryName(expression), factory)) { super.visitCallExpression(expression) }
+            return
+        }
+        val declaration = context?.let { callDeclaration(expression, it) }
+        visit(declaration) { super.visitCallExpression(expression) }
+    }
 
-        when (callee) {
-            // StringSpec pattern: "test name" { body }
-            is KtStringTemplateExpression -> {
-                val name = callee.entries.joinToString("") { it.text }
-                _foundTests.add(KotestBlock(name, lambda, expression, isTerminal = true))
-            }
+    // ------------------------------------------------------------- recognition
 
-            // Named DSL functions: test("name") { }, given("name") { }, etc.
-            is KtNameReferenceExpression -> {
-                val funcName = callee.getReferencedName()
-                if (funcName in TestDslKeywords.ALL_DSL_NAMES) {
-                    val name = extractFirstStringArgument(expression) ?: funcName
-                    val isTerminal = funcName in TestDslKeywords.ALL_TERMINALS
-                    _foundTests.add(KotestBlock(name, lambda, expression, isTerminal))
+    /** The context of `fun FunSpec.shared() { }`, whose blocks belong to every specification that calls it. */
+    private fun extensionContext(function: KtNamedFunction): Context? {
+        val receiver = function.receiverTypeReference?.simpleName() ?: return null
+        val type = project.findClass(receiver, file)
+        val resolution =
+            if (type != null) {
+                project.specOf(type)
+            } else {
+                SpecStyle
+                    .ofReceiver(file.imports.originalName(receiver))
+                    ?.takeIf { file.imports.mayComeFrom(receiver, setOf(KotestDsl.ROOT_PACKAGE)) }
+                    ?.let(SpecResolution::Known)
+            } ?: return null
+        val name = listOf(file.imports.packageName, function.name.orEmpty()).filter { it.isNotEmpty() }.joinToString(".")
+        return Context(spec = name, style = (resolution as? SpecResolution.Known)?.style)
+    }
+
+    private enum class Form {
+        TEST,
+        CONTAINER,
+
+        /** A container if it declares blocks and a test otherwise. */
+        DATA,
+    }
+
+    private class Declaration(
+        val name: String,
+        val body: KtElement,
+        val expression: KtElement,
+        val form: Form,
+        val enablement: Enablement,
+        val hasVirtualTime: Boolean? = null,
+    )
+
+    /** `"name" - { }`, `"name" should { }` and `"name".config(...) - { }`. */
+    private fun infixDeclaration(
+        expression: KtBinaryExpression,
+        context: Context,
+    ): Declaration? {
+        val operator = expression.operationReference.getReferencedName()
+        val styles = context.style?.let(::listOf) ?: SpecStyle.entries
+        if (styles.none { operator in it.infixContainers }) return null
+        val body = expression.right?.unwrapped() as? KtLambdaExpression ?: return null
+        val left = expression.left ?: return null
+        val config = (left as? KtQualifiedExpression)?.let(::configCall)
+        val name = (if (config != null) left.receiverExpression else left) as? KtStringTemplateExpression ?: return null
+        return Declaration(
+            name = name.content(),
+            body = body,
+            expression = expression,
+            form = Form.CONTAINER,
+            enablement = enablementOf(name.content(), operator, config),
+            hasVirtualTime = config?.let(BlockConfiguration::virtualTimeOf),
+        )
+    }
+
+    /** `test("name").config(...) { }` and `"name".config(...) { }`. */
+    private fun configuredDeclaration(
+        expression: KtQualifiedExpression,
+        context: Context,
+    ): Declaration? {
+        val config = configCall(expression) ?: return null
+        val body = config.trailingLambda() ?: return null
+        val (name, form, function) =
+            when (val target = expression.receiverExpression) {
+                is KtStringTemplateExpression -> {
+                    if (context.acceptsStringInvoke()) {
+                        Triple(
+                            target.content(),
+                            Form.TEST,
+                            null,
+                        )
+                    } else {
+                        return null
+                    }
+                }
+
+                is KtCallExpression -> {
+                    named(target, context) ?: return null
+                }
+
+                else -> {
+                    return null
                 }
             }
+        return Declaration(
+            name = name,
+            body = body,
+            expression = expression,
+            form = form,
+            enablement = enablementOf(name, function, config),
+            hasVirtualTime = BlockConfiguration.virtualTimeOf(config),
+        )
+    }
+
+    /** `"name" { }`, `test("name") { }` and `withData(...) { }`. */
+    private fun callDeclaration(
+        call: KtCallExpression,
+        context: Context,
+    ): Declaration? {
+        val body = call.trailingLambda() ?: return null
+        val callee = call.calleeExpression
+        val (name, form, function) =
+            if (callee is KtStringTemplateExpression) {
+                if (!context.acceptsStringInvoke() || call.valueArgumentList != null) return null
+                Triple(callee.content(), Form.TEST, null)
+            } else {
+                named(call, context) ?: return null
+            }
+        return Declaration(name, body, call, form, enablementOf(name, function, config = null))
+    }
+
+    /** Name, form and function of a call that declares a block in the current style. */
+    private fun named(
+        call: KtCallExpression,
+        context: Context,
+    ): Triple<String, Form, String?>? {
+        val receiver = call.explicitReceiver()
+        if (receiver != null && receiver !is KtThisExpression) return null
+        val function = call.calleeName() ?: return null
+        if (function in KotestDsl.DATA_FUNCTIONS) return if (isKotest(call, function)) Triple(function, Form.DATA, function) else null
+        val styles = context.style?.let(::listOf) ?: SpecStyle.entries
+        val form =
+            when {
+                styles.any { function in it.tests } -> Form.TEST
+                styles.any { function in it.containers } -> Form.CONTAINER
+                else -> return null
+            }
+        val argument =
+            call.valueArgumentList
+                ?.arguments
+                ?.firstOrNull()
+                ?.getArgumentExpression() ?: return null
+        // Without the style, only a name given as text tells a declaration from any other call.
+        if (context.style == null && argument.collectDescendantsOfType<KtStringTemplateExpression>().isEmpty()) return null
+        return Triple((argument as? KtStringTemplateExpression)?.content() ?: argument.text, form, function)
+    }
+
+    private fun Context.acceptsStringInvoke(): Boolean = style?.stringInvoke ?: true
+
+    private fun configCall(expression: KtQualifiedExpression): KtCallExpression? =
+        (expression.selectorExpression as? KtCallExpression)?.takeIf { it.calleeName() == KotestDsl.CONFIG_FUNCTION }
+
+    /** Whether [function] can be Kotest's: not imported from elsewhere nor declared by the project. */
+    private fun isKotest(
+        call: KtCallExpression,
+        function: String,
+    ): Boolean =
+        file.imports.mayComeFrom(function, setOf(KotestDsl.ROOT_PACKAGE)) &&
+            CallSites.of(call)?.let { project.resolve(it, file).isEmpty() } == true
+
+    private fun factoryStyle(call: KtCallExpression): SpecStyle? {
+        val function = call.calleeName() ?: return null
+        val style = SpecStyle.ofFactory(function) ?: return null
+        return style.takeIf { call.trailingLambda() != null && call.explicitReceiver() == null && isKotest(call, function) }
+    }
+
+    /** Qualified name of the function, property or class that holds the factory. */
+    private fun factoryName(call: KtCallExpression): String {
+        val holder =
+            generateSequence(call.parent) { it.parent }
+                .filterIsInstance<KtNamedDeclaration>()
+                // A lambda is also a declaration, named `<anonymous>`.
+                .filter { it.name != null && it !is KtFunctionLiteral }
+                .map { if (it is KtClassOrObject) CallSites.classPath(it) ?: it.name else it.name }
+                .firstOrNull()
+        return listOfNotNull(file.imports.packageName.ifEmpty { null }, holder ?: call.calleeName()).joinToString(".")
+    }
+
+    private fun enablementOf(
+        name: String,
+        function: String?,
+        config: KtCallExpression?,
+    ): Enablement {
+        val disabledPrefix = function.orEmpty().startsWith("x")
+        return when {
+            name.startsWith("!") -> Enablement.Disabled(null, "the '!' prefix")
+            disabledPrefix -> Enablement.Disabled(null, "'$function'")
+            config != null -> BlockConfiguration.enablementOf(config)
+            else -> Enablement.Enabled
         }
     }
 
-    private fun extractFirstStringArgument(expression: KtCallExpression): String? {
-        val firstArg = expression.valueArguments.firstOrNull()?.getArgumentExpression()
-        return (firstArg as? KtStringTemplateExpression)?.entries?.joinToString("") { it.text }
+    // ---------------------------------------------------------------- traversal
+
+    private fun visit(
+        declaration: Declaration?,
+        visitChildren: () -> Unit,
+    ) {
+        if (declaration == null) visitChildren() else declare(declaration, visitChildren)
     }
+
+    private fun within(
+        newContext: Context?,
+        block: () -> Unit,
+    ) {
+        val previous = context
+        context = newContext
+        block()
+        context = previous
+    }
+
+    private fun declare(
+        declaration: Declaration,
+        visitChildren: () -> Unit,
+    ) {
+        val current = checkNotNull(context)
+        val hasVirtualTime = declaration.hasVirtualTime ?: current.containers.lastOrNull()?.hasVirtualTime ?: current.hasVirtualTime
+        val position = blocks.size
+        val block =
+            KotestBlock(
+                name = declaration.name,
+                body = declaration.body,
+                originalExpression = declaration.expression,
+                isTerminal = declaration.form != Form.CONTAINER,
+                info = describe(declaration, current),
+                enablement = declaration.enablement,
+                hasVirtualTime = hasVirtualTime,
+            )
+        blocks.add(block)
+        if (declaration.form == Form.TEST) {
+            within(null, visitChildren)
+            return
+        }
+        within(current.copy(containers = current.containers + block), visitChildren)
+        val declaresBlocks = blocks.size > position + 1
+        if (declaration.form == Form.DATA && declaresBlocks) {
+            blocks[position] = block.copy(isTerminal = false, info = block.info.copy(kind = BlockKind.CONTAINER))
+        }
+    }
+
+    private fun describe(
+        declaration: Declaration,
+        context: Context,
+    ): TestBlockInfo {
+        val containers = context.containers.map { it.name }
+        val location = declaration.expression.toCodeLocation(file.path)
+        val disabledBy =
+            when {
+                declaration.enablement is Enablement.Disabled -> DisabledBy.SELF
+                context.containers.any { it.info.disabledBy == DisabledBy.SELF } -> DisabledBy.CONTAINER
+                context.specDisabled -> DisabledBy.SPEC
+                else -> null
+            }
+        return TestBlockInfo(
+            id = uniqueId("${file.path}::${context.spec}::${(containers + declaration.name).joinToString(" > ")}"),
+            name = declaration.name,
+            kind = if (declaration.form == Form.CONTAINER) BlockKind.CONTAINER else BlockKind.TEST,
+            containers = containers,
+            spec = context.spec,
+            style = context.style?.className,
+            filePath = file.path,
+            line = startLine(declaration.expression),
+            endLine = location.endLine,
+            disabledBy = disabledBy,
+        )
+    }
+
+    private fun specBlock(
+        declaration: KtClassOrObject,
+        context: Context,
+        enablement: Enablement,
+    ): KotestBlock =
+        KotestBlock(
+            name = declaration.name.orEmpty(),
+            body = declaration,
+            originalExpression = declaration,
+            isTerminal = false,
+            info =
+                TestBlockInfo(
+                    id = uniqueId("${file.path}::${context.spec}"),
+                    name = declaration.name.orEmpty(),
+                    kind = BlockKind.SPEC,
+                    spec = context.spec,
+                    style = context.style?.className,
+                    filePath = file.path,
+                    line = startLine(declaration),
+                    endLine = declaration.toCodeLocation(file.path).endLine,
+                    disabledBy = DisabledBy.SELF.takeIf { enablement is Enablement.Disabled },
+                ),
+            enablement = enablement,
+            hasVirtualTime = context.hasVirtualTime,
+        )
+
+    /** First line of the element, with its annotations and modifiers but not its documentation. */
+    private fun startLine(element: KtElement): Int {
+        val start = (element as? KtDeclaration)?.modifierList?.textRange?.startOffset ?: element.textOffset
+        return minOf(start, element.textOffset).let { offset ->
+            element.containingFile.text
+                .substring(0, offset)
+                .count { it == '\n' } + 1
+        }
+    }
+
+    private fun uniqueId(base: String): String =
+        (generateSequence(1) { it + 1 })
+            .map { if (it == 1) base else "$base#$it" }
+            .first(usedIds::add)
+
+    private fun KtStringTemplateExpression.content(): String = entries.joinToString("") { it.text }
 }

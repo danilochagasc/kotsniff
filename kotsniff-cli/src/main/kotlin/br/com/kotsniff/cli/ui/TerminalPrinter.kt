@@ -1,6 +1,8 @@
 package br.com.kotsniff.cli.ui
 
 import br.com.kotsniff.cli.models.FailedFile
+import br.com.kotsniff.cli.models.Report
+import br.com.kotsniff.cli.report.ReportSummary
 import br.com.kotsniff.cli.utils.formatCodeSnippet
 import br.com.kotsniff.core.models.Diagnostic
 
@@ -30,7 +32,7 @@ class TerminalPrinter(
     ) {
         if (quiet) return
         progressShown = true
-        rawEcho("${paint(CYAN, "[...]")} Analysing $processed/$total files...")
+        rawEcho("\r${paint(CYAN, "[...]")} Analysing $processed/$total files...")
     }
 
     /** Clears the progress line, if one was shown. */
@@ -49,18 +51,10 @@ class TerminalPrinter(
         echo("${paint(YELLOW, "[WARN]")} $message", false)
     }
 
-    fun printScanSummary(
-        totalFiles: Int,
-        ignoredFiles: Int,
-        failedFiles: Int,
-        timeTakenMs: Long,
-    ) {
+    fun printScanSummary(report: Report) {
         if (quiet) return
-        val ignored = if (ignoredFiles > 0) ", $ignoredFiles ignored" else ""
-        echo("${paint(GREEN, "[OK]")} Scanned $totalFiles Kotlin file(s)$ignored in ${timeTakenMs}ms", false)
-        if (failedFiles > 0) {
-            echo("${paint(YELLOW, "[WARN]")} $failedFiles file(s) could not be analysed", false)
-        }
+        echo("${paint(GREEN, "[OK]")} Analysis finished in ${report.timeTakenMs}ms", false)
+        ReportSummary.lines(report).forEach { echo("  $it", false) }
     }
 
     fun printResults(diagnostics: List<Diagnostic>) {
@@ -85,6 +79,7 @@ class TerminalPrinter(
                         "  - ${paint(RED, "[${smell.ruleName}]")} (${smell.severity.label}) line ${smell.location.line}: ${smell.message}",
                         false,
                     )
+                    smell.testBlock?.let { echo("    Block: ${ReportSummary.describe(it)}", false) }
                     echo(smell.codeSnippet.formatCodeSnippet(), false)
                     smell.suggestion?.let { echo("    -> $it", false) }
                 }
@@ -92,7 +87,10 @@ class TerminalPrinter(
     }
 
     fun printReportLocation(path: String) {
-        if (quiet) return
+        if (quiet) {
+            echo(path, false)
+            return
+        }
         echo("\n${paint(GREEN, "[INFO]")} Report generated at: $path", false)
     }
 

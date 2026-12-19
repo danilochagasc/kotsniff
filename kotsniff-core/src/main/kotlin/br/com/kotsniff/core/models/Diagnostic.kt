@@ -16,7 +16,9 @@ import kotlinx.serialization.Serializable
  * @property suggestion An optional remediation hint.
  * @property location The exact source range where the smell was found.
  * @property codeSnippet The relevant source snippet.
- * @property metadata Optional rule-specific extra information.
+ * @property metadata Optional rule-specific extra information. Keys and values are documented in the README.
+ * @property testBlock The test block the finding belongs to; together with [ruleId] it identifies the *instance*.
+ * @property relatedLocations Other places needed to understand the finding (e.g. every repetition of an assertion).
  */
 @Serializable
 data class Diagnostic(
@@ -29,6 +31,8 @@ data class Diagnostic(
     val location: CodeLocation,
     val codeSnippet: String,
     val metadata: Map<String, String> = emptyMap(),
+    val testBlock: TestBlockInfo? = null,
+    val relatedLocations: List<CodeLocation> = emptyList(),
 ) {
     companion object {
         /**
@@ -43,6 +47,8 @@ data class Diagnostic(
             suggestion: String? = null,
             metadata: Map<String, String> = emptyMap(),
             severity: Severity = ruleId.defaultSeverity,
+            testBlock: TestBlockInfo? = null,
+            relatedLocations: List<CodeLocation> = emptyList(),
         ): Diagnostic =
             Diagnostic(
                 ruleId = ruleId,
@@ -54,6 +60,8 @@ data class Diagnostic(
                 location = location,
                 codeSnippet = codeSnippet,
                 metadata = metadata,
+                testBlock = testBlock,
+                relatedLocations = relatedLocations,
             )
     }
 }

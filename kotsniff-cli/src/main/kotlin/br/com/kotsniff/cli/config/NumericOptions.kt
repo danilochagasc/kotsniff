@@ -8,15 +8,13 @@ package br.com.kotsniff.cli.config
  * with an actionable message; the command turns it into exit code `2`. Values
  * are validated before the scan starts.
  *
- * Rationale for the minima:
- * - `maxAssertions` must be `>= 1`: `0` would report every test that contains
- *   any assertion as Assertion Roulette, which is not a meaningful setting.
+ * Rationale for the minimum:
  * - `reportMaxLines` must be `>= 1`: `0` would embed no source at all.
  */
 object NumericOptions {
-    const val MIN_MAX_ASSERTIONS = 1
-    const val DEFAULT_MAX_ASSERTIONS = 3
     const val MIN_REPORT_MAX_LINES = 1
+
+    /** Only limits the size of the HTML file (longer files show windows around each smell); no effect on detection. */
     const val DEFAULT_REPORT_MAX_LINES = 2000
 
     /**
@@ -35,12 +33,6 @@ object NumericOptions {
         require(value >= minimum) { "Invalid $label: $value (must be >= $minimum)." }
         return value
     }
-
-    /** Resolves `maxAssertions` with the documented precedence and validation. */
-    fun resolveMaxAssertions(
-        cliValue: Int?,
-        configValue: Int?,
-    ): Int = resolve("maxAssertions", cliValue, configValue, DEFAULT_MAX_ASSERTIONS, MIN_MAX_ASSERTIONS)
 
     /** Resolves `reportMaxLines` with the documented precedence and validation. */
     fun resolveReportMaxLines(

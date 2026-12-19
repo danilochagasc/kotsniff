@@ -6,11 +6,12 @@ import br.com.kotsniff.analyzer.utils.NumericLiterals
 import br.com.kotsniff.cli.config.ConfigLoader
 import br.com.kotsniff.cli.config.FileConfig
 import br.com.kotsniff.cli.config.NumericOptions
+import br.com.kotsniff.cli.config.RemovedSettings
 import br.com.kotsniff.cli.interactive.SeverityConfigSession
 import br.com.kotsniff.cli.interactive.SeverityConfigurator
 import br.com.kotsniff.cli.interactive.SeverityMenuControl
 import br.com.kotsniff.cli.models.Report
-import br.com.kotsniff.cli.models.ScanSummary
+import br.com.kotsniff.cli.models.ReportConfiguration
 import br.com.kotsniff.cli.report.HtmlReportGenerator
 import br.com.kotsniff.cli.report.JsonReportGenerator
 import br.com.kotsniff.cli.report.MarkdownReportGenerator
@@ -19,6 +20,8 @@ import br.com.kotsniff.cli.report.SarifReportGenerator
 import br.com.kotsniff.cli.report.TextReportGenerator
 import br.com.kotsniff.cli.runner.KotSniffRunner
 import br.com.kotsniff.cli.ui.TerminalPrinter
+import br.com.kotsniff.cli.utils.BuildInfo
+import br.com.kotsniff.cli.utils.GitCheckout
 import br.com.kotsniff.core.KotsniffVersion
 import br.com.kotsniff.core.enums.Severity
 import br.com.kotsniff.core.enums.TestSmell
@@ -27,12 +30,14 @@ import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.multiple
+import com.github.ajalt.clikt.parameters.options.nullableFlag
 import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.clikt.parameters.types.choice
 import com.github.ajalt.clikt.parameters.types.int
 import com.github.ajalt.mordant.terminal.Terminal
 import java.io.File
-import kotlin.system.measureTimeMillis
+import java.io.IOException
+import kotlin.time.measureTimedValue
 
 /**
  * Clikt command that orchestrates the KotSniff analysis pipeline.
@@ -43,7 +48,7 @@ import kotlin.system.measureTimeMillis
  * Exit codes:
  * - `0` analysis succeeded and no smells were found (or `--no-fail` was given);
  * - `1` smells were found and `--no-fail` was not given;
- * - `2` the command could not run (invalid target, bad configuration).
+ * - `2` the command could not run (invalid target, missing or bad configuration, report that cannot be written).
  */
 class AnalyzeCommand :
     CliktCommand(
@@ -58,8 +63,10 @@ class AnalyzeCommand :
     ).choice("markdown", "json", "text", "html", "sarif").default("markdown")
     private val output by option("-o", "--output", help = "Output file path")
     private val showDetails by option("--show-details", help = "Print individual test smells to the terminal").flag(default = false)
-    private val maxAssertions by option("--max-assertions", help = "Maximum allowed assertions per test block").int()
-    private val reportDelay by option("--report-delay", help = "Report delay(...) calls as Sleepy Test").flag(default = false)
+    private val reportDelay by option(
+        "--report-delay",
+        help = "Analyse delay(...) calls as Sleepy Test (default: on)",
+    ).nullableFlag("--no-report-delay")
     private val exclude by option("-x", "--exclude", help = "Glob pattern of files to exclude (repeatable)").multiple()
     private val disableRule by option("--disable-rule", help = "Rule id or name to disable (repeatable)").multiple()
     private val severity by option(
@@ -75,6 +82,10 @@ class AnalyzeCommand :
         "--allowed-number",
         help = "Numeric literal to also treat as non-magic (repeatable; adds to the default allowlist)",
     ).multiple()
+    private val noDefaultAllowedNumbers by option(
+        "--no-default-allowed-numbers",
+        help = "Do not treat -1, 0, 1 and 2 as non-magic; only the numbers given explicitly are allowed",
+    ).flag(default = false)
     private val progress by option("--progress", help = "Show a live progress line during long analyses").flag(default = false)
     private val reportSource by option(
         "--report-source",
@@ -130,7 +141,13 @@ class AnalyzeCommand :
                 config?.allowedNumbers != null -> config.allowedNumbers.toSet()
                 else -> emptySet()
             }
-        val allowedNumbers = NumericLiterals.DEFAULT_ALLOWED + extraAllowedNumbers
+        extraAllowedNumbers.filter { NumericLiterals.signedValueOf(it) == null }.forEach {
+            printer.printWarning("'$it' is not a number; ignored in the allowed numbers.")
+        }
+        val usesDefaults = !noDefaultAllowedNumbers && config?.defaultAllowedNumbers != false
+        val allowedNumbers =
+            (if (usesDefaults) NumericLiterals.DEFAULT_ALLOWED else emptySet()) +
+                extraAllowedNumbers.filter { NumericLiterals.signedValueOf(it) != null }
         val severityOverrides =
             try {
                 resolveSeverityOverrides(printer, config?.severities ?: emptyMap(), severity)
@@ -140,23 +157,21 @@ class AnalyzeCommand :
             }
 
         // Validate numeric settings before the (possibly expensive) scan.
-        val effectiveMaxAssertions: Int
-        val effectiveReportMaxLines: Int
-        try {
-            effectiveMaxAssertions = NumericOptions.resolveMaxAssertions(maxAssertions, config?.maxAssertions)
-            effectiveReportMaxLines = NumericOptions.resolveReportMaxLines(reportMaxLines, config?.reportMaxLines)
-        } catch (e: IllegalArgumentException) {
-            printer.printError(e.message ?: "Invalid numeric option")
-            throw ProgramResult(ExitCodes.ERROR)
-        }
+        val effectiveReportMaxLines =
+            try {
+                NumericOptions.resolveReportMaxLines(reportMaxLines, config?.reportMaxLines)
+            } catch (e: IllegalArgumentException) {
+                printer.printError(e.message ?: "Invalid numeric option")
+                throw ProgramResult(ExitCodes.ERROR)
+            }
 
         val settings =
             AnalysisSettings(
                 disabledRules = disabledRules,
-                maxAssertions = effectiveMaxAssertions,
-                reportDelay = reportDelay || (config?.reportDelay ?: false),
+                reportDelay = reportDelay ?: config?.reportDelay ?: true,
                 allowedNumbers = allowedNumbers,
                 severityOverrides = severityOverrides,
+                assertionFunctions = config?.assertionFunctions.orEmpty().toSet(),
             )
         val excludes = exclude + (config?.exclude ?: emptyList())
 
@@ -170,27 +185,34 @@ class AnalyzeCommand :
                 null
             }
 
-        var summary: ScanSummary? = null
-        val timeTakenMs = measureTimeMillis { summary = runner.scanDirectory(targetDir, excludes, onProgress) }
+        val (scan, timeTaken) = measureTimedValue { runner.scanDirectory(targetDir, excludes, onProgress) }
         printer.finishProgress()
-        val scan = summary ?: ScanSummary(0, 0, 0, emptyList(), emptyList())
+        val report =
+            Report.of(
+                scan = scan,
+                projectName = targetDir.canonicalFile.name,
+                toolVersion = KotsniffVersion.VERSION,
+                timeTakenMs = timeTaken.inWholeMilliseconds,
+                configuration = describe(settings, excludes),
+                toolCommit = BuildInfo.commit,
+                projectCommit = GitCheckout.commitOf(targetDir),
+            )
 
-        printer.printScanSummary(
-            totalFiles = scan.totalFilesScanned,
-            ignoredFiles = scan.ignoredFiles,
-            failedFiles = scan.failedFiles.size,
-            timeTakenMs = timeTakenMs,
-        )
-
+        printer.printScanSummary(report)
         if (showDetails) {
             printer.printResults(scan.diagnostics)
         } else if (scan.diagnostics.isNotEmpty()) {
-            printer.printWarning("Found ${scan.diagnostics.size} test smells! Run with --show-details to see them in the terminal.")
+            printer.printWarning("Run with --show-details to see the findings in the terminal.")
         }
 
         val outputFile = resolveOutputFile(targetDir)
-        val report = buildReport(targetDir, scan, timeTakenMs)
-        reportGenerator(effectiveReportMaxLines).generate(report, outputFile, targetDir)
+        try {
+            outputFile.absoluteFile.parentFile?.mkdirs()
+            reportGenerator(effectiveReportMaxLines).generate(report, outputFile, targetDir)
+        } catch (e: IOException) {
+            printer.printError("Could not write the report: ${e.message}")
+            throw ProgramResult(ExitCodes.ERROR)
+        }
 
         printer.printReportLocation(outputFile.absolutePath)
         printer.printFailedFiles(scan.failedFiles)
@@ -205,8 +227,13 @@ class AnalyzeCommand :
         targetDir: File,
     ): FileConfig? {
         val configFile = configOption?.let { File(it) } ?: File(targetDir, "kotsniff.json")
+        // The default file is optional, but a file asked for and not found would silently change the result.
+        if (configOption != null && !configFile.isFile) {
+            printer.printError("Configuration file not found: ${configFile.path}")
+            throw ProgramResult(ExitCodes.ERROR)
+        }
         return try {
-            ConfigLoader.load(configFile)
+            ConfigLoader.load(configFile).also { ConfigLoader.warnings(configFile).forEach(printer::printWarning) }
         } catch (e: IllegalArgumentException) {
             printer.printError(e.message ?: "Invalid configuration")
             throw ProgramResult(ExitCodes.ERROR)
@@ -221,9 +248,7 @@ class AnalyzeCommand :
             .filter { it.isNotBlank() }
             .mapNotNull { id ->
                 val resolved = TestSmell.fromId(id)
-                if (resolved == null) {
-                    printer.printWarning("Unknown rule '$id' ignored. Known rules: ${TestSmell.entries.joinToString { it.name }}")
-                }
+                if (resolved == null) printer.printWarning(unknownRule(id, "disabled rules"))
                 resolved
             }.toSet()
 
@@ -248,9 +273,7 @@ class AnalyzeCommand :
                 if (ruleId.isBlank()) return@forEach
                 val rule = TestSmell.fromId(ruleId)
                 if (rule == null) {
-                    printer.printWarning(
-                        "Unknown rule '$ruleId' in $source; ignored. Known rules: ${TestSmell.entries.joinToString { it.name }}",
-                    )
+                    printer.printWarning(unknownRule(ruleId, source))
                     return@forEach
                 }
                 val severity = Severity.fromId(levelId)
@@ -276,6 +299,28 @@ class AnalyzeCommand :
         )
         return result
     }
+
+    private fun unknownRule(
+        id: String,
+        source: String,
+    ): String =
+        if (RemovedSettings.isRemovedRule(id)) {
+            RemovedSettings.warningForRule(id, source)
+        } else {
+            "Unknown rule '$id' in $source; ignored. Known rules: ${TestSmell.entries.joinToString { it.name }}"
+        }
+
+    private fun describe(
+        settings: AnalysisSettings,
+        excludes: List<String>,
+    ) = ReportConfiguration(
+        reportDelay = settings.reportDelay,
+        allowedNumbers = settings.allowedNumbers.sortedBy { NumericLiterals.signedValueOf(it) },
+        disabledRules = settings.disabledRules.sorted(),
+        severities = TestSmell.entries.associate { it.name to (settings.severityOverrides[it] ?: it.defaultSeverity).label },
+        assertionFunctions = settings.assertionFunctions.sorted(),
+        exclude = excludes.sorted(),
+    )
 
     private fun printRules() {
         echo("Rules (id | name | default severity):")
@@ -323,28 +368,6 @@ class AnalyzeCommand :
             Severity.fromId(levelId)?.let { result[rule] = it }
         }
         return result
-    }
-
-    private fun buildReport(
-        targetDir: File,
-        summary: ScanSummary,
-        timeTakenMs: Long,
-    ): Report {
-        val severityCounts = summary.diagnostics.groupingBy { it.severity.label }.eachCount()
-        val byType = summary.diagnostics.groupingBy { it.ruleName }.eachCount()
-        return Report(
-            toolVersion = KotsniffVersion.VERSION,
-            projectName = targetDir.canonicalFile.name,
-            totalFilesScanned = summary.totalFilesScanned,
-            totalLinesOfCode = summary.totalLinesOfCode,
-            ignoredFiles = summary.ignoredFiles,
-            timeTakenMs = timeTakenMs,
-            smellsFound = summary.diagnostics.size,
-            severityCounts = severityCounts,
-            smellsByType = byType,
-            smells = summary.diagnostics,
-            failedFiles = summary.failedFiles,
-        )
     }
 
     private fun reportGenerator(maxFileLines: Int): ReportGenerator =

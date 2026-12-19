@@ -27,6 +27,28 @@ tasks.test {
     useJUnitPlatform()
 }
 
+/** Commit of this checkout, with `-dirty` when there are uncommitted changes; empty outside git. */
+fun currentCommit(): String {
+    fun git(vararg arguments: String): String? =
+        runCatching {
+            val execution =
+                providers.exec {
+                    commandLine("git", *arguments)
+                    workingDir = rootDir
+                    isIgnoreExitValue = true
+                }
+            execution.standardOutput.asText.get().trim().takeIf { execution.result.get().exitValue == 0 }
+        }.getOrNull()
+    val commit = git("rev-parse", "HEAD") ?: return ""
+    return if (git("status", "--porcelain").isNullOrEmpty()) commit else "$commit-dirty"
+}
+
+tasks.processResources {
+    val commit = currentCommit()
+    inputs.property("commit", commit)
+    filesMatching("kotsniff-build.properties") { expand("commit" to commit) }
+}
+
 tasks.named<JavaExec>("run") {
     isIgnoreExitValue = true
 }

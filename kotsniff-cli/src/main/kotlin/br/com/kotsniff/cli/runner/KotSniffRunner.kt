@@ -1,22 +1,28 @@
 package br.com.kotsniff.cli.runner
 
+import br.com.kotsniff.analyzer.FileAnalysisResult
 import br.com.kotsniff.analyzer.KotSniffEngine
+import br.com.kotsniff.analyzer.index.ProjectIndex
+import br.com.kotsniff.analyzer.index.TestCode
 import br.com.kotsniff.cli.models.FailedFile
 import br.com.kotsniff.cli.models.ScanSummary
+import br.com.kotsniff.cli.models.SourceTotals
 import br.com.kotsniff.cli.utils.GlobMatcher
-import br.com.kotsniff.core.models.Diagnostic
+import br.com.kotsniff.core.models.BlockKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Discovers Kotlin files under a root directory and analyses them concurrently.
+ * Discovers Kotlin files under a root directory and analyses them concurrently, in two passes: the
+ * first builds the index of the project and the second runs the detectors with it.
  *
- * Files matching any exclusion glob are skipped. Files that cannot be read or
- * that contain syntax errors are reported as failures instead of being silently
+ * Files matching any exclusion glob, and copies in build directories, are skipped. Files that cannot
+ * be read or that contain syntax errors are reported as failures instead of being silently
  * ignored or producing unreliable diagnostics.
  */
 class KotSniffRunner(
@@ -26,8 +32,8 @@ class KotSniffRunner(
      * Scans a directory for Kotlin files and analyzes them concurrently.
      *
      * @param rootDir Directory to scan.
-     * @param excludePatterns Additional glob patterns to exclude.
-     * @param onProgress Optional callback invoked after each file with
+     * @param excludePatterns Glob patterns to exclude.
+     * @param onProgress Optional callback invoked after each file of the second pass with
      *   `(processed, total)`. Must be safe to call from worker threads.
      * @return A [ScanSummary] containing the results and any failed files.
      */
@@ -36,67 +42,133 @@ class KotSniffRunner(
         excludePatterns: List<String> = emptyList(),
         onProgress: ((processed: Int, total: Int) -> Unit)? = null,
     ): ScanSummary {
-        val matcher = GlobMatcher(DEFAULT_EXCLUDES + excludePatterns)
-
-        val candidateFiles =
+        val matcher = GlobMatcher(excludePatterns)
+        val candidates =
             rootDir
                 .walkTopDown()
                 .filter { it.isFile && it.extension == "kt" }
+                .map { Source(it, it.relativeTo(rootDir).invariantSeparatorsPath) }
+                // The order of a directory listing depends on the file system.
+                .sortedBy { it.path }
                 .toList()
+        val (buildFiles, sources) = candidates.partition { source -> BuildOutput.contains(source.path) { source.readOrEmpty() } }
+        val files = sources.filterNot { matcher.matches(it.path) }
 
-        val filesToAnalyze =
-            candidateFiles.filter { file ->
-                val relative = file.relativeTo(rootDir).invariantSeparatorsPath
-                !matcher.matches(relative)
-            }
-        val ignoredFiles = candidateFiles.size - filesToAnalyze.size
-        val total = filesToAnalyze.size
+        val index = ProjectIndex(inParallel(files) { summarize(it, rootDir) }.filterNotNull())
         val processed = AtomicInteger(0)
-
         val outcomes =
-            runBlocking(Dispatchers.Default) {
-                filesToAnalyze
-                    .map { file ->
-                        async {
-                            val relativePath = file.relativeTo(rootDir).invariantSeparatorsPath
-                            val outcome =
-                                try {
-                                    val text = file.readText()
-                                    val loc = if (text.isEmpty()) 0 else text.lines().size
-                                    val analysis = engine.analyzeDetailed(text, relativePath)
-                                    val failure =
-                                        if (analysis.hasSyntaxErrors) {
-                                            FailedFile(relativePath, "syntax error")
-                                        } else {
-                                            null
-                                        }
-                                    FileOutcome(analysis.diagnostics, loc, failure)
-                                } catch (e: Exception) {
-                                    FileOutcome(emptyList(), 0, FailedFile(relativePath, "I/O error: ${e.message}"))
-                                }
-                            onProgress?.invoke(processed.incrementAndGet(), total)
-                            outcome
-                        }
-                    }.awaitAll()
+            inParallel(files) { source ->
+                analyze(source, index).also { onProgress?.invoke(processed.incrementAndGet(), files.size) }
             }
+        return summarize(outcomes, ignored = candidates.size - files.size, ignoredBuildFiles = buildFiles.size)
+    }
 
+    private fun <T, R> inParallel(
+        items: List<T>,
+        action: (T) -> R,
+    ): List<R> = runBlocking(Dispatchers.Default) { items.map { async { action(it) } }.awaitAll() }
+
+    private fun summarize(
+        source: Source,
+        rootDir: File,
+    ) = try {
+        engine.summarize(source.file.readText(), source.path, TestCode.isTestPath(pathFromSourceRoot(source, rootDir)))
+    } catch (_: IOException) {
+        // Every failure is reported by the second pass, which reads the file again.
+        null
+    } catch (_: RuntimeException) {
+        null
+    } catch (_: StackOverflowError) {
+        null
+    }
+
+    /**
+     * Path used to tell test code from production code. It is the path inside the scanned directory,
+     * unless that directory is itself inside a source root (`…/src/test/kotlin`): then the part that names
+     * the source set is above it. The full layout `src/<source set>/<language>` is required, so that the
+     * place where a project was cloned has no influence.
+     */
+    private fun pathFromSourceRoot(
+        source: Source,
+        rootDir: File,
+    ): String {
+        if (SOURCE_ROOT in source.path.split('/')) return source.path
+        val segments = rootDir.canonicalFile.invariantSeparatorsPath.split('/') + source.path.split('/')
+        val sourceRoot = segments.indices.lastOrNull { segments[it] == SOURCE_ROOT && segments.getOrNull(it + 2) in LANGUAGES }
+        return if (sourceRoot == null) source.path else segments.drop(sourceRoot).joinToString("/")
+    }
+
+    private fun analyze(
+        source: Source,
+        index: ProjectIndex,
+    ): Outcome =
+        try {
+            val code = source.file.readText()
+            val lines = if (code.isEmpty()) 0 else code.lines().size
+            val analysis = engine.analyzeDetailed(code, source.path, index)
+            Outcome(analysis, lines, if (analysis.hasSyntaxErrors) FailedFile(source.path, "syntax error") else null)
+        } catch (e: IOException) {
+            failed(source, "I/O error: ${e.message}")
+        } catch (e: RuntimeException) {
+            // One problematic file must not hide the results of the others.
+            failed(source, "internal error: $e")
+        } catch (_: StackOverflowError) {
+            // The syntax tree is visited recursively.
+            failed(source, "the code is nested too deeply")
+        }
+
+    private fun failed(
+        source: Source,
+        reason: String,
+    ) = Outcome(FileAnalysisResult(emptyList(), hasSyntaxErrors = false), 0, FailedFile(source.path, reason))
+
+    private fun summarize(
+        outcomes: List<Outcome>,
+        ignored: Int,
+        ignoredBuildFiles: Int,
+    ): ScanSummary {
+        val withTests = outcomes.filter { it.analysis.blocks.isNotEmpty() }
+        val blocks = withTests.flatMap { it.analysis.blocks }
         return ScanSummary(
-            totalFilesScanned = total,
-            totalLinesOfCode = outcomes.sumOf { it.linesOfCode },
-            ignoredFiles = ignoredFiles,
-            diagnostics = outcomes.flatMap { it.diagnostics },
+            sources =
+                SourceTotals(
+                    kotlinFiles = outcomes.size,
+                    kotlinLines = outcomes.sumOf { it.lines },
+                    testFiles = withTests.size,
+                    testFileLines = withTests.sumOf { it.lines },
+                    tests = blocks.count { it.kind == BlockKind.TEST },
+                    containers = blocks.count { it.kind == BlockKind.CONTAINER },
+                    ignoredFiles = ignored,
+                    ignoredBuildFiles = ignoredBuildFiles,
+                ),
+            diagnostics = outcomes.flatMap { it.analysis.diagnostics },
+            excluded = outcomes.flatMap { it.analysis.excluded },
             failedFiles = outcomes.mapNotNull { it.failure },
         )
     }
 
-    private data class FileOutcome(
-        val diagnostics: List<Diagnostic>,
-        val linesOfCode: Int,
+    private class Source(
+        val file: File,
+        val path: String,
+    ) {
+        fun readOrEmpty(): String =
+            try {
+                file.readText()
+            } catch (_: IOException) {
+                ""
+            }
+    }
+
+    private class Outcome(
+        val analysis: FileAnalysisResult,
+        val lines: Int,
         val failure: FailedFile?,
     )
 
-    companion object {
-        /** Default directories that are never useful to analyse. */
-        val DEFAULT_EXCLUDES = listOf("**/build/**", "**/.gradle/**", "**/.git/**", "**/node_modules/**")
+    private companion object {
+        const val SOURCE_ROOT = "src"
+
+        /** Directories that hold Kotlin files in a source set. */
+        val LANGUAGES = setOf("kotlin", "java")
     }
 }

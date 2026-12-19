@@ -3,6 +3,7 @@ package br.com.kotsniff.cli.config
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import java.io.File
 
 class ConfigLoaderTest :
@@ -15,13 +16,13 @@ class ConfigLoaderTest :
             val file =
                 writeTemp(
                     """
-                    { "exclude": ["**/build/**"], "disabledRules": ["MAGIC_NUMBER_TEST"], "maxAssertions": 5, "reportDelay": true, "allowedNumbers": ["404", "200"], "reportMaxLines": 500 }
+                    { "exclude": ["**/build/**"], "disabledRules": ["MAGIC_NUMBER_TEST"], "assertionFunctions": ["com.acme.checkThat"], "reportDelay": true, "allowedNumbers": ["404", "200"], "reportMaxLines": 500 }
                     """.trimIndent(),
                 )
             val config = ConfigLoader.load(file)!!
             config.exclude shouldBe listOf("**/build/**")
             config.disabledRules shouldBe listOf("MAGIC_NUMBER_TEST")
-            config.maxAssertions shouldBe 5
+            config.assertionFunctions shouldBe listOf("com.acme.checkThat")
             config.reportDelay shouldBe true
             config.allowedNumbers shouldBe listOf("404", "200")
             config.reportMaxLines shouldBe 500
@@ -43,14 +44,14 @@ class ConfigLoaderTest :
             val config =
                 FileConfig(
                     exclude = listOf("**/build/**"),
-                    maxAssertions = 5,
+                    reportMaxLines = 5,
                     severities = mapOf("UNKNOWN_TEST" to "low"),
                 )
             ConfigLoader.save(file, config)
 
             val reloaded = ConfigLoader.load(file)!!
             reloaded.exclude shouldBe listOf("**/build/**")
-            reloaded.maxAssertions shouldBe 5
+            reloaded.reportMaxLines shouldBe 5
             reloaded.severities shouldBe mapOf("UNKNOWN_TEST" to "low")
         }
 
@@ -60,8 +61,19 @@ class ConfigLoaderTest :
 
             val text = file.readText()
             text.contains("\"disabledRules\"") shouldBe false
-            text.contains("\"maxAssertions\"") shouldBe false
+            text.contains("\"assertionFunctions\"") shouldBe false
             text.contains("\"severities\"") shouldBe true
+        }
+
+        test("a file from version 0.2.0 still loads, with a warning about the removed setting") {
+            val file = writeTemp("""{ "maxAssertions": 5, "reportDelay": false }""")
+            ConfigLoader.load(file)!!.reportDelay shouldBe false
+            ConfigLoader.warnings(file).single() shouldContain "maxAssertions"
+        }
+
+        test("a current file has no warnings") {
+            ConfigLoader.warnings(writeTemp("""{ "reportDelay": false }""")) shouldBe emptyList()
+            ConfigLoader.warnings(File("does-not-exist-${System.nanoTime()}.json")) shouldBe emptyList()
         }
 
         test("throws a meaningful error on malformed configuration") {
@@ -72,9 +84,9 @@ class ConfigLoaderTest :
         test("tolerates a UTF-8 BOM") {
             val file = File.createTempFile("kotsniff-bom", ".json").apply { deleteOnExit() }
             val bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
-            file.writeBytes(bom + """{ "maxAssertions": 7 }""".toByteArray(Charsets.UTF_8))
+            file.writeBytes(bom + """{ "reportMaxLines": 7 }""".toByteArray(Charsets.UTF_8))
 
-            ConfigLoader.load(file)!!.maxAssertions shouldBe 7
+            ConfigLoader.load(file)!!.reportMaxLines shouldBe 7
         }
     })
 

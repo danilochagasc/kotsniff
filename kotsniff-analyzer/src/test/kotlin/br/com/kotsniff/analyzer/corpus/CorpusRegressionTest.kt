@@ -1,7 +1,10 @@
 package br.com.kotsniff.analyzer.corpus
 
 import br.com.kotsniff.analyzer.AnalysisSettings
+import br.com.kotsniff.analyzer.FileAnalysisResult
 import br.com.kotsniff.analyzer.KotSniffEngine
+import br.com.kotsniff.analyzer.SourceFile
+import br.com.kotsniff.core.models.CodeLocation
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import java.io.File
@@ -14,7 +17,17 @@ private data class CorpusFile(
     val expected: Set<String>,
     /** Documented limitations: asserted as regression guards, excluded from metrics. */
     val limitations: Set<String>,
-)
+    /** Expected exclusions as `REASON@line:column`. */
+    val exclusions: Set<String>,
+) {
+    /** Files under `projects/<name>/` are analysed together. */
+    val project: String? =
+        file
+            .takeIf { it.startsWith("projects/") }
+            ?.split("/")
+            ?.take(2)
+            ?.joinToString("/")
+}
 
 private const val LIMITATION_MARK = "~"
 
@@ -34,19 +47,10 @@ private const val LIMITATION_MARK = "~"
 class CorpusRegressionTest :
     FunSpec({
         val corpus = loadManifest()
-        val engines = mutableMapOf<Boolean, KotSniffEngine>()
+        val results = analyze(corpus)
 
-        fun engineFor(reportDelay: Boolean): KotSniffEngine =
-            engines.getOrPut(reportDelay) {
-                KotSniffEngine.createDefault(AnalysisSettings(reportDelay = reportDelay))
-            }
-
-        fun actualOccurrences(
-            file: CorpusFile,
-            diagnostics: List<br.com.kotsniff.core.models.Diagnostic> =
-                engineFor(file.reportDelay)
-                    .analyze(readResource("corpus/${file.file}"), file.file),
-        ): List<String> = diagnostics.map { "${it.ruleId.name}@${it.location.line}:${it.location.column}" }
+        fun actualOccurrences(file: CorpusFile): List<String> =
+            results.getValue(file.file).diagnostics.map { it.ruleId.name at it.location }
 
         test("every fixture matches its expected occurrence set exactly") {
             corpus.forEach { file ->
@@ -60,6 +64,13 @@ class CorpusRegressionTest :
                 withClue("${file.file}: expected $expectedAll but got $actualSet") {
                     actualSet shouldBe expectedAll
                 }
+            }
+        }
+
+        test("every fixture matches its expected exclusions exactly") {
+            corpus.forEach { file ->
+                val actual = results.getValue(file.file).excluded.map { it.reason.name at it.location }
+                withClue(file.file) { actual.sorted() shouldBe file.exclusions.sorted() }
             }
         }
 
@@ -105,6 +116,16 @@ class CorpusRegressionTest :
         }
     })
 
+private infix fun String.at(location: CodeLocation): String = "$this@${location.line}:${location.column}"
+
+private fun analyze(corpus: List<CorpusFile>): Map<String, FileAnalysisResult> =
+    corpus
+        .groupBy { it.project ?: it.file }
+        .flatMap { (_, files) ->
+            val engine = KotSniffEngine.createDefault(AnalysisSettings(reportDelay = files.all { it.reportDelay }))
+            files.map { it.file }.zip(engine.analyzeProject(files.map { SourceFile(it.file, readResource("corpus/${it.file}")) }))
+        }.toMap()
+
 private fun ruleOf(occurrence: String): String = occurrence.substringBefore('@')
 
 private class Metrics {
@@ -133,18 +154,21 @@ private fun loadManifest(): List<CorpusFile> =
         .filter { it.isNotEmpty() && !it.startsWith("#") }
         .map { line ->
             val parts = line.split("|")
-            val occurrences =
+
+            fun entries(column: Int) =
                 parts
-                    .getOrNull(2)
+                    .getOrNull(column)
                     .orEmpty()
                     .split(";")
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
+            val occurrences = entries(2)
             CorpusFile(
                 file = parts[0],
-                reportDelay = parts.getOrNull(1)?.equals("true", ignoreCase = true) ?: false,
+                reportDelay = !parts.getOrNull(1).equals("false", ignoreCase = true),
                 expected = occurrences.filterNot { it.startsWith(LIMITATION_MARK) }.toSet(),
                 limitations = occurrences.filter { it.startsWith(LIMITATION_MARK) }.map { it.removePrefix(LIMITATION_MARK) }.toSet(),
+                exclusions = entries(3).toSet(),
             )
         }.toList()
 

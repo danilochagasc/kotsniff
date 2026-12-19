@@ -80,9 +80,10 @@ class HtmlReportGenerator(
                 appendLine("    </div>")
                 appendLine("  </div>")
                 appendLine("  <div class=\"stats\">")
-                appendStat(report.smellsFound, "Smells")
-                appendStat(report.totalFilesScanned, "Files")
-                appendStat(report.totalLinesOfCode, "LOC")
+                appendStat(report.instances, "Instances")
+                appendStat(report.occurrences, "Occurrences")
+                appendStat(report.sources.tests, "Tests")
+                appendStat(report.sources.testFiles, "Test files")
                 appendStat("${report.timeTakenMs}ms", "Time")
                 appendLine("  </div>")
                 appendLine("</header>")
@@ -124,7 +125,7 @@ class HtmlReportGenerator(
                     appendLine("    <button id=\"viewFilesBtn\" class=\"tab active\" type=\"button\">Files</button>")
                     appendLine("    <button id=\"viewCardsBtn\" class=\"tab\" type=\"button\">List</button>")
                     appendLine("  </div>")
-                    appendLine("  <span class=\"muted\" id=\"visibleCount\">${report.smellsFound}</span>")
+                    appendLine("  <span class=\"muted\" id=\"visibleCount\">${report.occurrences}</span>")
                     appendLine("</section>")
 
                     appendLine("<div id=\"noMatches\" class=\"muted empty-search is-hidden\">No smells match the current filters.</div>")
@@ -133,6 +134,8 @@ class HtmlReportGenerator(
                     appendLine(cardsView(sorted))
                     appendLine(smellEntries(sorted, fileIndex))
                 }
+
+                appendLine(summarySection(report))
 
                 if (report.failedFiles.isNotEmpty()) {
                     appendLine("<section class=\"failed\">")
@@ -161,6 +164,39 @@ class HtmlReportGenerator(
 
         outputFile.writeText(html)
     }
+
+    /** Totals per rule and per exclusion reason. */
+    private fun summarySection(report: Report): String =
+        buildString {
+            appendLine("<section class=\"summary\">")
+            appendLine("  <h2>Summary</h2>")
+            appendLine("  <ul>")
+            ReportSummary.lines(report).forEach { appendLine("    <li>${HtmlEscape.escape(it)}</li>") }
+            appendLine("  </ul>")
+            appendLine("  <table>")
+            appendLine("    <tr><th>Rule</th><th>Instances</th><th>Occurrences</th><th>Excluded</th></tr>")
+            report.rules.forEach {
+                appendLine(
+                    "    <tr><td>${HtmlEscape.escape(it.ruleName)}</td><td>${it.instances}</td>" +
+                        "<td>${it.occurrences}</td><td>${it.excluded}</td></tr>",
+                )
+            }
+            appendLine("  </table>")
+            val exclusions = ReportSummary.exclusions(report)
+            if (exclusions.isNotEmpty()) {
+                appendLine("  <h2>Excluded candidates</h2>")
+                appendLine("  <table>")
+                appendLine("    <tr><th>Rule</th><th>Reason</th><th>Candidates</th><th>Meaning</th></tr>")
+                exclusions.forEach { (rule, reason, count) ->
+                    appendLine(
+                        "    <tr><td>${HtmlEscape.escape(rule.ruleName)}</td><td><code>${reason.name}</code></td>" +
+                            "<td>$count</td><td>${HtmlEscape.escape(reason.description)}</td></tr>",
+                    )
+                }
+                appendLine("  </table>")
+            }
+            append("</section>")
+        }
 
     // ------------------------------------------------------------------ views
 
@@ -206,6 +242,7 @@ class HtmlReportGenerator(
             appendLine("      <span class=\"sev-badge\" id=\"asSev\"></span>")
             appendLine("      <span class=\"loc\" id=\"asLoc\"></span>")
             appendLine("    </div>")
+            appendLine("    <p class=\"muted block\" id=\"asBlock\"></p>")
             appendLine("    <p class=\"message\" id=\"asMsg\"></p>")
             appendLine("    <p class=\"suggestion\" id=\"asSug\" style=\"display:none\"></p>")
             appendLine("  </div>")
@@ -358,6 +395,7 @@ class HtmlReportGenerator(
                         " data-col=\"${d.location.column}\"" +
                         " data-filepath=\"${HtmlEscape.escape(d.location.filePath)}\"" +
                         " data-rule-name=\"${HtmlEscape.escape(d.ruleName)}\"" +
+                        " data-block=\"${HtmlEscape.escape(d.testBlock?.let(ReportSummary::describe).orEmpty())}\"" +
                         " data-message=\"${HtmlEscape.escape(d.message)}\"" +
                         " data-suggestion=\"${HtmlEscape.escape(d.suggestion.orEmpty())}\"" +
                         " data-search=\"${HtmlEscape.escape(searchText)}\"></div>",
@@ -400,7 +438,14 @@ class HtmlReportGenerator(
                     "${diagnostic.location.line}:${diagnostic.location.column}</span>",
             )
             appendLine("  </div>")
+            diagnostic.testBlock?.let {
+                appendLine("  <p class=\"muted block\">${HtmlEscape.escape(ReportSummary.describe(it))}</p>")
+            }
             appendLine("  <p class=\"message\">${HtmlEscape.escape(diagnostic.message)}</p>")
+            if (diagnostic.metadata.isNotEmpty()) {
+                val metadata = diagnostic.metadata.entries.joinToString(" · ") { (key, value) -> "$key: $value" }
+                appendLine("  <p class=\"muted\">${HtmlEscape.escape(metadata)}</p>")
+            }
             appendLine(
                 "  <pre class=\"snippet\"><code>${HtmlEscape.escape(diagnostic.codeSnippet.trim())}</code></pre>",
             )
@@ -560,6 +605,12 @@ class HtmlReportGenerator(
               padding: 0.75rem; overflow-x: auto; }
             .snippet code { font-family: "JetBrains Mono", Consolas, Monaco, monospace; font-size: 0.85rem; white-space: pre; }
             .empty { text-align: center; padding: 4rem 1rem; color: #34d399; font-size: 1.2rem; font-weight: 600; }
+            .block { margin: 0.5rem 0 0; font-size: 0.85rem; }
+            .summary { margin-top: 2rem; background: var(--panel); border: 1px solid var(--border);
+              border-radius: 12px; padding: 1rem 1.25rem; font-size: 0.9rem; }
+            .summary h2 { margin: 0.5rem 0; font-size: 1rem; }
+            .summary table { border-collapse: collapse; margin-bottom: 1rem; }
+            .summary th, .summary td { text-align: left; padding: 0.3rem 0.8rem 0.3rem 0; border-bottom: 1px solid var(--border); }
             .failed { margin-top: 2rem; background: rgba(239, 68, 68, 0.06); border: 1px solid rgba(239, 68, 68, 0.3);
               border-radius: 12px; padding: 1rem 1.25rem; }
             .failed h2 { margin-top: 0; font-size: 1rem; color: var(--high); }
@@ -591,6 +642,7 @@ class HtmlReportGenerator(
               var asSev = document.getElementById('asSev');
               var asLoc = document.getElementById('asLoc');
               var asMsg = document.getElementById('asMsg');
+              var asBlock = document.getElementById('asBlock');
               var asSug = document.getElementById('asSug');
               var visible = entries.slice();
               var current = -1;
@@ -656,6 +708,7 @@ class HtmlReportGenerator(
                 asSev.textContent = e.getAttribute('data-severity');
                 asLoc.textContent = e.getAttribute('data-filepath') + ':' + e.getAttribute('data-line') + ':' + e.getAttribute('data-col');
                 asMsg.textContent = e.getAttribute('data-message') || '';
+                asBlock.textContent = e.getAttribute('data-block') || '';
                 var sug = e.getAttribute('data-suggestion') || '';
                 asSug.textContent = sug ? '💡 ' + sug : '';
                 asSug.style.display = sug ? '' : 'none';

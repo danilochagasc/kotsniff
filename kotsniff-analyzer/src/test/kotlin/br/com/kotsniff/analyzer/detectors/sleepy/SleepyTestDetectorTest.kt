@@ -21,7 +21,7 @@ class SleepyTestDetectorTest :
     DescribeSpec({
         describe("SleepyTestDetector") {
             val engine = KotSniffEngine(listOf(SleepyTestDetector()))
-            val delayEngine = KotSniffEngine(listOf(SleepyTestDetector(reportDelay = true)))
+            val withoutDelay = KotSniffEngine(listOf(SleepyTestDetector(reportDelay = false)))
 
             it("should detect Thread.sleep in StringSpec") {
                 val results = engine.analyze(sleepyStringSpec(), FILE_PATH_STRING_SPEC)
@@ -30,13 +30,13 @@ class SleepyTestDetectorTest :
                 results.first().codeSnippet shouldBe "Thread.sleep(1000)"
             }
 
-            it("should NOT detect delay by default") {
-                val results = engine.analyze(sleepyFunSpec(), FILE_PATH_FUN_SPEC)
+            it("should NOT detect delay when reportDelay is off") {
+                val results = withoutDelay.analyze(sleepyFunSpec(), FILE_PATH_FUN_SPEC)
                 results shouldHaveSize 0
             }
 
-            it("should detect delay in FunSpec when reportDelay is enabled") {
-                val results = delayEngine.analyze(sleepyFunSpec(), FILE_PATH_FUN_SPEC)
+            it("should detect delay in FunSpec by default") {
+                val results = engine.analyze(sleepyFunSpec(), FILE_PATH_FUN_SPEC)
                 results shouldHaveSize 1
                 results.first().ruleId shouldBe SLEEPY_TEST
                 results.first().codeSnippet shouldBe "delay(500L)"
@@ -49,8 +49,8 @@ class SleepyTestDetectorTest :
                 results.first().codeSnippet shouldBe "Thread.sleep(500)"
             }
 
-            it("should detect delay in DescribeSpec when reportDelay is enabled") {
-                val results = delayEngine.analyze(sleepyDescribeSpec(), FILE_PATH_DESCRIBE_SPEC)
+            it("should detect delay in DescribeSpec by default") {
+                val results = engine.analyze(sleepyDescribeSpec(), FILE_PATH_DESCRIBE_SPEC)
                 results shouldHaveSize 1
                 results.first().ruleId shouldBe SLEEPY_TEST
                 results.first().codeSnippet shouldBe "delay(100L)"

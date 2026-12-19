@@ -29,4 +29,18 @@ class KotlinParserSyntaxTest :
                 """.trimIndent()
             KotlinParser.hasSyntaxErrors(KotlinParser.parse(code)) shouldBe true
         }
+
+        test("context parameters are valid syntax, on functions and on properties") {
+            val code =
+                """
+                package sample
+
+                context(scope: CoroutineScope, logger: KLogger)
+                fun <T> consume(value: T) { }
+
+                context(_: CoroutineScope)
+                private val size: Int get() = 1
+                """.trimIndent()
+            KotlinParser.hasSyntaxErrors(KotlinParser.parse(code)) shouldBe false
+        }
     })

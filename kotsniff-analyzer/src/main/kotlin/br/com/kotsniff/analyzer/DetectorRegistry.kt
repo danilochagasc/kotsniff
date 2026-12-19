@@ -1,6 +1,5 @@
 package br.com.kotsniff.analyzer
 
-import br.com.kotsniff.analyzer.detectors.AssertionRouletteDetector
 import br.com.kotsniff.analyzer.detectors.ConditionalTestLogicDetector
 import br.com.kotsniff.analyzer.detectors.DuplicateAssertDetector
 import br.com.kotsniff.analyzer.detectors.ExceptionHandlingDetector
@@ -38,7 +37,6 @@ class DetectorRegistry(
                     UnknownTestDetector(),
                     DuplicateAssertDetector(),
                     MagicNumberTestDetector(settings.allowedNumbers),
-                    AssertionRouletteDetector(settings.maxAssertions),
                 ),
             )
     }

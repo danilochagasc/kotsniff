@@ -2,6 +2,7 @@ package br.com.kotsniff.cli.config
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import java.io.File
 
 /** Loads and persists [FileConfig] from/to disk. */
@@ -29,6 +30,13 @@ object ConfigLoader {
         } catch (e: Exception) {
             throw IllegalArgumentException("Invalid configuration file '${file.path}': ${e.message}", e)
         }
+    }
+
+    /** Warnings about settings of [file] that are no longer supported; call it after a successful [load]. */
+    fun warnings(file: File): List<String> {
+        if (!file.exists()) return emptyList()
+        val keys = (json.parseToJsonElement(file.readText().removePrefix("\uFEFF")) as? JsonObject)?.keys.orEmpty()
+        return listOfNotNull(RemovedSettings.warningForKeys(keys))
     }
 
     /** Writes [config] to [file], creating parent directories if needed. */

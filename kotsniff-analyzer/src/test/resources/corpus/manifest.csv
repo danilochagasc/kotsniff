@@ -1,25 +1,31 @@
 # KotSniff reference corpus manifest (pipe-separated, one line per fixture).
 #
-# Columns: file | reportDelay | occurrences
+# Columns: file | reportDelay | occurrences | exclusions
 # - occurrences: ';'-separated expected findings as RULE@line:column (1-based).
 #   An empty column means the fixture must produce NO diagnostics at all.
 #   A leading '~' marks a documented limitation: it is asserted (regression
 #   guard) but excluded from the aggregate metrics.
-# - reportDelay: enables the opt-in Sleepy Test delay(...) detection for that file.
+# - exclusions: ';'-separated expected exclusions as REASON@line:column. The set
+#   is compared exactly, so an undeclared exclusion also fails the test.
+# - reportDelay: 'false' turns off the analysis of delay(...) for that file
+#   (empty means the default, which is on).
+#
+# Files under projects/<name>/ are analysed together, as one project; every file
+# of the project must be listed. All others are analysed in isolation.
 #
 # The expectations are hand-annotated from each fixture's source (reviewed when
 # the corpus was extended). They are SYNTHETIC regression expectations, not
 # evidence about real-world precision.
-conditional/negative_value_if.kt||MAGIC_NUMBER_TEST@9:20
+conditional/negative_value_if.kt||
 conditional/positive_if_statement.kt||UNKNOWN_TEST@6:5;CONDITIONAL_TEST_LOGIC@7:9
 conditional/positive_when_statement.kt||UNKNOWN_TEST@6:5;CONDITIONAL_TEST_LOGIC@7:9
-duplicate/negative.kt||MAGIC_NUMBER_TEST@11:20
+duplicate/negative.kt||
 duplicate/positive.kt||DUPLICATE_ASSERT@10:9
 exception/negative_assert_fails.kt||
 exception/positive_try_catch.kt||UNKNOWN_TEST@6:5;EXCEPTION_HANDLING@7:9
 ignored/negative_normal.kt||
 ignored/positive_bang.kt||UNKNOWN_TEST@6:5;IGNORED_TEST@6:5
-ignored/positive_class_annotation.kt||IGNORED_TEST@7:1;MAGIC_NUMBER_TEST@13:9;MAGIC_NUMBER_TEST@13:20
+ignored/positive_class_annotation.kt||IGNORED_TEST@7:1
 ignored/positive_xprefixed.kt||UNKNOWN_TEST@6:5;IGNORED_TEST@6:5
 magic/negative_allowed.kt||
 magic/negative_non_assertion_call.kt||UNKNOWN_TEST@6:5
@@ -27,14 +33,22 @@ magic/positive_float.kt||MAGIC_NUMBER_TEST@9:24
 magic/positive_hex.kt||MAGIC_NUMBER_TEST@9:20
 magic/positive_int.kt||MAGIC_NUMBER_TEST@9:23
 magic/positive_underscore.kt||MAGIC_NUMBER_TEST@9:20
-roulette/negative.kt||MAGIC_NUMBER_TEST@9:28
-roulette/positive.kt||ASSERTION_ROULETTE@7:5;MAGIC_NUMBER_TEST@9:28;MAGIC_NUMBER_TEST@11:26;MAGIC_NUMBER_TEST@12:14;MAGIC_NUMBER_TEST@12:26
-sleepy/negative_delay_default.kt||UNKNOWN_TEST@6:5
+sleepy/negative_delay_disabled.kt|false|UNKNOWN_TEST@6:5
 sleepy/negative_other_sleep.kt||UNKNOWN_TEST@6:5
-sleepy/positive_delay_enabled.kt|true|UNKNOWN_TEST@6:5;SLEEPY_TEST@7:9
+sleepy/positive_delay_default.kt||UNKNOWN_TEST@6:5;SLEEPY_TEST@7:9
 sleepy/positive_thread_sleep.kt||UNKNOWN_TEST@6:5;SLEEPY_TEST@7:9
 unknown/limitation_helper_assertion.kt||~UNKNOWN_TEST@6:5
 unknown/negative_with_assertion.kt||
 unknown/negative_with_verify.kt||
 unknown/positive_domain_name.kt||UNKNOWN_TEST@6:5
 unknown/positive_no_assertion.kt||UNKNOWN_TEST@6:5
+conditional/excluded_lambda_value.kt|||VALUE_PRODUCING_CONDITIONAL@9:13
+duplicate/excluded_state_change.kt|||STATE_MAY_CHANGE@10:9
+exception/excluded_finally_only.kt|||RESOURCE_CLEANUP_ONLY@8:9
+ignored/excluded_conditional.kt||IGNORED_TEST@10:36|CONDITIONAL_EXECUTION@7:46
+sleepy/excluded_stub_answer.kt|||SIMULATED_DURATION@11:13
+projects/helper/src/test/kotlin/OrderSpec.kt||UNKNOWN_TEST@14:5;UNKNOWN_TEST@18:5|ASSERTION_IN_HELPER@7:5;ASSERTION_IN_HELPER@11:5
+projects/helper/src/test/kotlin/OrderChecks.kt|||
+projects/helper/src/test/kotlin/support/Storage.kt|||
+projects/base/src/test/kotlin/IntegrationBase.kt|||
+projects/base/src/test/kotlin/PaymentTests.kt||UNKNOWN_TEST@4:5;SLEEPY_TEST@5:9|

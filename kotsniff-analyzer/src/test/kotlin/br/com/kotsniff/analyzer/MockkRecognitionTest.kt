@@ -53,18 +53,6 @@ class MockkRecognitionTest :
             countByRule(spec("val ok = verifyInput(3)\ndoSomething(ok)"), TestSmell.UNKNOWN_TEST) shouldBe 1
         }
 
-        test("stubbing does not inflate the assertion count for Assertion Roulette") {
-            val body =
-                """
-                every { a() } returns 1
-                every { b() } returns 2
-                every { c() } returns 3
-                every { d() } returns 4
-                verify { a() }
-                """.trimIndent()
-            countByRule(spec(body), TestSmell.ASSERTION_ROULETTE) shouldBe 0
-        }
-
         test("mock creation alone is not an assertion -> Unknown Test") {
             countByRule(spec("val repo = mockk<Repository>()\nrepo.delete()"), TestSmell.UNKNOWN_TEST) shouldBe 1
         }

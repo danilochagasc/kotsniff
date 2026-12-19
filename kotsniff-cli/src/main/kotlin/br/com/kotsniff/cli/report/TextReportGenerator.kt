@@ -18,19 +18,24 @@ class TextReportGenerator : ReportGenerator {
                 appendLine("KotSniff Report (v${report.toolVersion})")
                 appendLine("Project: ${report.projectName}")
                 appendLine("═══════════════════════════════════════")
-                appendLine("Files scanned: ${report.totalFilesScanned} (${report.ignoredFiles} ignored)")
-                appendLine("Lines of code: ${report.totalLinesOfCode}")
+                ReportSummary.lines(report).forEach { appendLine(it) }
                 appendLine("Time taken: ${report.timeTakenMs}ms")
-                appendLine("Smells found: ${report.smellsFound}")
                 if (report.severityCounts.isNotEmpty()) {
                     appendLine()
-                    appendLine("By severity:")
+                    appendLine("Occurrences by severity:")
                     report.severityCounts.forEach { (severity, count) -> appendLine("  - $count $severity") }
                 }
-                if (report.smellsByType.isNotEmpty()) {
+                val rules = ReportSummary.ruleLines(report)
+                if (rules.isNotEmpty()) {
                     appendLine()
                     appendLine("Breakdown by rule:")
-                    report.smellsByType.forEach { (type, count) -> appendLine("  - $count $type") }
+                    rules.forEach { appendLine("  - $it") }
+                }
+                val exclusions = ReportSummary.exclusions(report)
+                if (exclusions.isNotEmpty()) {
+                    appendLine()
+                    appendLine("Excluded candidates (each case is in the JSON report):")
+                    exclusions.forEach { (rule, reason, count) -> appendLine("  - $count ${rule.ruleName}: $reason") }
                 }
                 appendLine("═══════════════════════════════════════")
 
@@ -45,6 +50,7 @@ class TextReportGenerator : ReportGenerator {
                                 appendLine(
                                     "  - [${smell.ruleName}] (${smell.severity.label}) line ${smell.location.line}: ${smell.message}",
                                 )
+                                smell.testBlock?.let { appendLine("    Block: ${ReportSummary.describe(it)}") }
                                 appendLine(smell.codeSnippet.formatCodeSnippet())
                                 smell.suggestion?.let { appendLine("    -> $it") }
                             }

@@ -24,7 +24,7 @@ enum class TestSmell(
     ),
     SLEEPY_TEST(
         "Sleepy Test",
-        "Tests that block or pause execution with sleeps, e.g., Thread.sleep or delay.",
+        "Tests that wait for a fixed time, e.g., Thread.sleep or delay, instead of waiting for a condition.",
         Severity.MEDIUM,
     ),
     CONDITIONAL_TEST_LOGIC(
@@ -51,11 +51,6 @@ enum class TestSmell(
         "Magic Number Test",
         "Using arbitrary numeric literals in assertions without explaining their meaning via constants.",
         Severity.LOW,
-    ),
-    ASSERTION_ROULETTE(
-        "Assertion Roulette",
-        "Having too many assertions in a single test block, making it hard to identify the failure reason.",
-        Severity.MEDIUM,
     ),
     ;
 

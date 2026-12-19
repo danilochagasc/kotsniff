@@ -57,8 +57,8 @@ object MagicNumberTestDetectorFixture {
                     val timeout = 5000L
                     timeout.shouldBe(5000L) // magic number
                     
-                    val hundred = 100
-                    hundred.shouldBe(100) // allowed
+                    val two = 2
+                    two.shouldBe(2) // allowed
                 }
             }
         })
