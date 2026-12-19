@@ -4,7 +4,7 @@
   --text: #1a1d21; --text-2: #59626d; --accent: #1b64be; --accent-wash: #e6f0fc; --bar: #257de0;
   --high: #dc3c3d; --medium: #f18a59; --low: #fbb315; --info: #8a94a0;
   --code: #fbfcfd; --hit: #fffaec; --active: #fff0c4; --active-edge: #b97400;
-  --tok-comment: #67717c; --tok-string: #0a6b3d; --tok-keyword: #a3307e; --tok-number: #1757ac;
+  --tok-comment: #5c6671; --tok-string: #0a6b3d; --tok-keyword: #a3307e; --tok-number: #1757ac;
   --tok-annotation: #7a5200; --tok-type: #5b3fc4;
   --shadow: 0 1px 2px rgb(20 30 45 / 6%);
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -14,8 +14,8 @@
   color-scheme: dark;
   --page: #111316; --surface: #191c20; --raised: #23272d; --line: #2c3138; --line-strong: #454c56;
   --text: #eceef1; --text-2: #a1aab5; --accent: #84b9f3; --accent-wash: #1c2c40; --bar: #338ced;
-  --code: #14161a; --hit: #2a2619; --active: #463a17; --active-edge: #fbb315;
-  --tok-comment: #8b95a1; --tok-string: #8fd6a8; --tok-keyword: #f29bcf; --tok-number: #9dc8f7;
+  --code: #14161a; --hit: #211f18; --active: #362e17; --active-edge: #fbb315;
+  --tok-comment: #a0aab5; --tok-string: #8fd6a8; --tok-keyword: #f29bcf; --tok-number: #9dc8f7;
   --tok-annotation: #e6bd6a; --tok-type: #beb1f8;
   --shadow: none;
 }
