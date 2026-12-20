@@ -4,7 +4,10 @@ package br.com.kotsniff.analyzer.vocabulary
  * The ten Kotest specification styles and the names each one uses to declare blocks.
  *
  * The names come from the scope classes in `io.kotest.core.spec.style.scopes` of Kotest 5.9.1 and
- * 6.3.0. Knowing the style matters because the same word means different things: `should` declares a
+ * 6.3.0, and from the styles in `io.kotlintest.specs` of KotlinTest 2.0.7 and 3.0.6 to 3.4.2. Names that
+ * exist in only one version are always accepted: code for the others would not compile with them.
+ *
+ * Knowing the style matters because the same word means different things: `should` declares a
  * test in ShouldSpec, a container in WordSpec and is a matcher everywhere else.
  *
  * @property className Base class of the style.
@@ -13,6 +16,8 @@ package br.com.kotsniff.analyzer.vocabulary
  * @property tests Functions that declare a leaf test: `test("name") { }`.
  * @property infixContainers Operators that declare a container: `"name" - { }`.
  * @property stringInvoke Whether `"name" { }` declares a leaf test.
+ * @property stringContainer Whether `"name" { }` declares a container, as in the ShouldSpec of KotlinTest.
+ * @property scopes Classes, nested in the style, whose instances receive the blocks of KotlinTest.
  */
 enum class SpecStyle(
     val className: String,
@@ -21,6 +26,8 @@ enum class SpecStyle(
     val tests: Set<String> = emptySet(),
     val infixContainers: Set<String> = emptySet(),
     val stringInvoke: Boolean = false,
+    val stringContainer: Boolean = false,
+    val scopes: Set<String> = emptySet(),
 ) {
     STRING("StringSpec", "stringSpec", stringInvoke = true),
     FUN(
@@ -28,6 +35,7 @@ enum class SpecStyle(
         "funSpec",
         containers = setOf("context", "xcontext", "fcontext"),
         tests = setOf("test", "xtest", "ftest"),
+        scopes = setOf("ContextScope"),
     ),
     BEHAVIOR(
         "BehaviorSpec",
@@ -38,26 +46,37 @@ enum class SpecStyle(
                 setOf("when", "When", "xwhen", "xWhen") +
                 setOf("and", "And", "xand", "xAnd"),
         tests = setOf("then", "Then", "xthen", "xThen"),
+        scopes = setOf("Given", "When", "GivenContext", "GivenAndContext", "WhenContext", "WhenAndContext"),
     ),
     DESCRIBE(
         "DescribeSpec",
         "describeSpec",
-        containers = setOf("describe", "xdescribe", "fdescribe", "context", "xcontext", "fcontext"),
+        containers = setOf("describe", "xdescribe", "fdescribe", "context", "xcontext", "fcontext", "and"),
         tests = setOf("it", "xit", "fit"),
+        scopes = setOf("DescribeScope"),
     ),
     SHOULD(
         "ShouldSpec",
         "shouldSpec",
         containers = setOf("context", "xcontext", "fcontext"),
         tests = setOf("should", "xshould", "fshould"),
+        stringContainer = true,
+        scopes = setOf("ShouldContext", "ShouldScope"),
     ),
     EXPECT(
         "ExpectSpec",
         "expectSpec",
         containers = setOf("context", "xcontext", "fcontext"),
         tests = setOf("expect", "xexpect", "fexpect"),
+        scopes = setOf("ExpectContext", "ExpectScope"),
     ),
-    FREE("FreeSpec", "freeSpec", infixContainers = setOf("-"), stringInvoke = true),
+    FREE(
+        "FreeSpec",
+        "freeSpec",
+        infixContainers = setOf("-"),
+        stringInvoke = true,
+        scopes = setOf("FreeSpecContext", "FreeSpecScope"),
+    ),
     WORD(
         "WordSpec",
         "wordSpec",
@@ -65,12 +84,14 @@ enum class SpecStyle(
             setOf("should", "Should", "xshould", "fshould") +
                 setOf("when", "When", "xwhen", "xWhen", "fwhen", "fWhen"),
         stringInvoke = true,
+        scopes = setOf("WordContext", "WordScope", "WhenContext"),
     ),
     FEATURE(
         "FeatureSpec",
         "featureSpec",
-        containers = setOf("feature", "xfeature", "ffeature"),
+        containers = setOf("feature", "xfeature", "ffeature", "and"),
         tests = setOf("scenario", "xscenario", "fscenario"),
+        scopes = setOf("FeatureScope"),
     ),
 
     /** Tests are methods annotated with `@Test`; it has no factory function. */
@@ -94,6 +115,15 @@ enum class SpecStyle(
                 ?: entries.firstOrNull { simpleName.startsWith(it.className) }?.takeIf { DECLARING_SCOPES.any(simpleName::endsWith) }
 
         private val DECLARING_SCOPES = listOf("RootScope", "ContainerScope")
+
+        /**
+         * The style of a class of `io.kotlintest.specs`: `FunSpec`, its base `AbstractFunSpec` or one of the
+         * scopes nested in it, `AbstractFunSpec.ContextScope`.
+         */
+        fun ofKotlinTest(name: String): SpecStyle? {
+            fun styleOf(path: String) = ofClass(path.substringAfterLast('.').removePrefix("Abstract"))
+            return styleOf(name) ?: styleOf(name.substringBeforeLast('.', ""))?.takeIf { name.substringAfterLast('.') in it.scopes }
+        }
 
         fun ofFactory(functionName: String): SpecStyle? = byFactoryName[functionName]
     }

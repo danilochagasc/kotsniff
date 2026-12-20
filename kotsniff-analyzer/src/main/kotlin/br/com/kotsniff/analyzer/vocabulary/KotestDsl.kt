@@ -2,9 +2,16 @@ package br.com.kotsniff.analyzer.vocabulary
 
 /** Kotest names that do not depend on the specification style. */
 object KotestDsl {
-    const val ROOT_PACKAGE = "io.kotest"
+    /** The package of KotlinTest, the name of Kotest until version 3.4. */
+    const val KOTLINTEST_PACKAGE = "io.kotlintest"
 
-    /** Function that configures a block before its body: `test("x").config(...) { }`. */
+    /** Both names of the library: a project that uses the old one is analysed with the same rules. */
+    val ROOT_PACKAGES = setOf("io.kotest", KOTLINTEST_PACKAGE)
+
+    /** Whether [qualifiedName], of a declaration or of a package, belongs to the library. */
+    fun isInLibrary(qualifiedName: String): Boolean = ROOT_PACKAGES.any { qualifiedName == it || qualifiedName.startsWith("$it.") }
+
+    /** Function that configures a block: `test("x").config(...) { }` or, until KotlinTest 3.0, `test("x") { }.config(...)`. */
     const val CONFIG_FUNCTION = "config"
 
     /**

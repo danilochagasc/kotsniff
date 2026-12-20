@@ -20,6 +20,8 @@ import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 
 /**
@@ -66,7 +68,7 @@ class AssertionRecognizer(
         if (assertion is KtBinaryExpression) return listOfNotNull(assertion.left, assertion.right)
         val calls = chainOf(assertion as KtExpression)
         val first = calls.indexOfFirst(::startsFluentAssertion).takeIf { it >= 0 } ?: calls.lastIndex
-        if (originalName(calls[first]) in MockkDsl.BLOCK_VERIFICATIONS) return emptyList()
+        if (isMockVerification(calls[first])) return emptyList()
         return listOfNotNull(calls[first].explicitReceiver()) +
             calls.drop(first).flatMap { call -> call.valueArguments.mapNotNull { it.getArgumentExpression() } }
     }
@@ -86,6 +88,9 @@ class AssertionRecognizer(
         val calls = chainOf(chain)
         return (calls.indexOf(call) - calls.indexOfFirst(::startsFluentAssertion)).takeIf { it >= 0 }
     }
+
+    /** Whether [call] describes the expected calls of a mock, as in `verify { }`. */
+    fun isMockVerification(call: KtCallExpression): Boolean = originalName(call) in MockkDsl.BLOCK_VERIFICATIONS && !isBooleanProperty(call)
 
     /** Whether [element] itself is an assertion. */
     fun isAssertion(element: PsiElement): Boolean = match(element) != null
@@ -216,7 +221,7 @@ class AssertionRecognizer(
         call: KtCallExpression,
         written: String,
     ): Boolean =
-        imports.isImportedFrom(written, setOf(KotestDsl.ROOT_PACKAGE)) ||
+        imports.isImportedFrom(written, KotestDsl.ROOT_PACKAGES) ||
             CallSites.of(call)?.let(projectMeaning) == true
 
     private fun isCalledAsAssertion(call: KtCallExpression): Boolean = call.explicitReceiver()?.let(::isAssertionOwner) ?: true
@@ -234,8 +239,11 @@ class AssertionRecognizer(
     /** `forAll`/`forNone` of the property module, where the boolean returned by the lambda is verified. */
     private fun isBooleanProperty(call: KtCallExpression): Boolean {
         val written = call.calleeName() ?: return false
-        if (imports.originalName(written) !in AssertionVocabulary.AMBIGUOUS_QUANTIFIERS || call.trailingLambda() == null) return false
-        val property = setOf(AssertionVocabulary.PROPERTY_PACKAGE)
+        val name = imports.originalName(written)
+        if (!hasBlock(call)) return false
+        if (name in AssertionVocabulary.BOOLEAN_PROPERTIES) return isKotlinTestProperty(written)
+        if (name !in AssertionVocabulary.AMBIGUOUS_QUANTIFIERS) return false
+        val property = AssertionVocabulary.PROPERTY_PACKAGES
         val inner = AssertionVocabulary.INNER_ASSERTION_PACKAGES
         val isProperty = imports.isImportedFrom(written, property)
         val isInner = imports.isImportedFrom(written, inner)
@@ -244,12 +252,32 @@ class AssertionRecognizer(
             isTable(call) -> false
             isProperty -> true
             isInner || imports.originsOf(written).isNotEmpty() -> false
-            else -> imports.hasWildcardFrom(property) || !imports.hasWildcardFrom(inner)
+            else -> imports.hasWildcardFrom(property) || !hasInnerWildcard(inner)
         }
     }
 
-    private fun isTable(call: KtCallExpression): Boolean =
-        call.valueArguments.any { (it.getArgumentExpression() as? KtCallExpression)?.calleeName() in AssertionVocabulary.TABLE_FUNCTIONS }
+    /** The inspectors of KotlinTest that receive the collection (`forAll(xs) { }`) are in its root package. */
+    private fun hasInnerWildcard(inner: Set<String>): Boolean =
+        imports.hasWildcardFrom(inner) || KotestDsl.KOTLINTEST_PACKAGE in imports.wildcards
+
+    private fun isKotlinTestProperty(written: String): Boolean {
+        val packages = AssertionVocabulary.BOOLEAN_PROPERTY_PACKAGES
+        return imports.isImportedFrom(written, packages) ||
+            (imports.originsOf(written).isEmpty() && imports.hasWildcardFrom(packages) && !imports.hasWildcardFrom(MOCKK))
+    }
+
+    private fun isTable(call: KtCallExpression): Boolean = call.valueArguments.any { isTable(it.getArgumentExpression()) }
+
+    /** `table(...)` or `row(...)`, or a variable initialised with one of them. */
+    private fun isTable(expression: KtExpression?): Boolean {
+        val value =
+            if (expression is KtNameReferenceExpression) {
+                (CallSites.findDeclaration(expression.getReferencedName(), expression) as? KtProperty)?.initializer
+            } else {
+                expression
+            }
+        return (value as? KtCallExpression)?.calleeName() in AssertionVocabulary.TABLE_FUNCTIONS
+    }
 
     /**
      * Matches the outermost expression of a fluent assertion. The chain asserts when a call after the
@@ -306,4 +334,8 @@ class AssertionRecognizer(
     }
 
     private fun originalName(call: KtCallExpression): String = call.calleeName()?.let(imports::originalName).orEmpty()
+
+    private companion object {
+        val MOCKK = setOf(MockkDsl.ROOT_PACKAGE)
+    }
 }

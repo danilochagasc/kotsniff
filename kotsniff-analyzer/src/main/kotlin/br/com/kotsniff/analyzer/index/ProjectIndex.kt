@@ -101,7 +101,7 @@ class ProjectIndex(
         val declared = fact.call?.let { declarationsShadowing(it, file) }.orEmpty()
         // With a wildcard import of Kotest, a matcher that seems to call only itself calls the overload
         // of the library that it wraps.
-        val mayWrapLibrary = file.imports.hasWildcardFrom(setOf(KotestDsl.ROOT_PACKAGE))
+        val mayWrapLibrary = file.imports.hasWildcardFrom(KotestDsl.ROOT_PACKAGES)
         return if (mayWrapLibrary && declared == listOf(function)) emptyList() else declared
     }
 
@@ -306,12 +306,42 @@ class ProjectIndex(
      */
     fun specOf(type: ClassSummary): SpecResolution? = hierarchyOf(type).firstNotNullOfOrNull(::externalSpec)
 
+    /**
+     * Style in which a function or a lambda with the receiver [type] (`fun FunSpec.shared() { }`) declares
+     * blocks, or `null` when the receiver is neither a specification nor one of the scopes that accept blocks.
+     *
+     * @param type Name as written, which may be qualified.
+     */
+    fun specOfReceiver(
+        type: String,
+        file: FileSummary,
+    ): SpecResolution? {
+        val declared = findClass(type, file)
+        if (declared != null) return specOf(declared)
+        val qualifiedName = file.imports.expand(type)
+        val isImported = KotestDsl.isInLibrary(qualifiedName)
+        if (!isImported && file.imports.originsOf(type.substringBefore('.')).isNotEmpty()) return null
+        val style = SpecStyle.ofReceiver(qualifiedName.substringAfterLast('.')) ?: kotlinTestStyle(qualifiedName, file)
+        return style?.let(SpecResolution::Known)
+    }
+
+    /** The names of KotlinTest that Kotest does not have are only trusted with an import of KotlinTest. */
+    private fun kotlinTestStyle(
+        qualifiedName: String,
+        file: FileSummary,
+    ): SpecStyle? {
+        val isKotlinTest =
+            qualifiedName.startsWith("${KotestDsl.KOTLINTEST_PACKAGE}.") ||
+                file.imports.hasWildcardFrom(setOf(KotestDsl.KOTLINTEST_PACKAGE))
+        return if (isKotlinTest) SpecStyle.ofKotlinTest(qualifiedName) else null
+    }
+
     private fun externalSpec(type: ClassSummary): SpecResolution? {
         val file = filesByPath.getValue(type.filePath)
         return type.supertypes.filter { findClass(it, file, type.path) == null }.firstNotNullOfOrNull { supertype ->
             val qualifiedName = file.imports.originsOf(supertype).firstOrNull() ?: supertype
             val simpleName = qualifiedName.substringAfterLast('.')
-            val style = SpecStyle.ofClass(simpleName)
+            val style = SpecStyle.ofClass(simpleName) ?: kotlinTestStyle(qualifiedName, file)
             when {
                 style != null -> SpecResolution.Known(style)
                 KotestDsl.looksLikeSpec(simpleName, qualifiedName) -> SpecResolution.UnknownStyle

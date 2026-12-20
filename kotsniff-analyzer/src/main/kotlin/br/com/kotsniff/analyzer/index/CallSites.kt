@@ -170,9 +170,19 @@ object CallSites {
     private fun String.isTypeName(): Boolean = firstOrNull()?.isUpperCase() == true
 
     /** `Map` for `kotlin.collections.Map<K, V>?`, or `null` for function types and the like. */
-    fun KtTypeReference.simpleName(): String? {
+    fun KtTypeReference.simpleName(): String? = userType()?.referencedName
+
+    /** `kotlin.collections.Map` for `kotlin.collections.Map<K, V>?`: the name as written, without type arguments. */
+    fun KtTypeReference.writtenName(): String? =
+        userType()
+            ?.let { type ->
+                generateSequence(type) { it.qualifier }.mapNotNull { it.referencedName }.toList()
+            }?.reversed()
+            ?.joinToString(".")
+
+    private fun KtTypeReference.userType(): KtUserType? {
         var element = typeElement
         while (element is KtNullableType) element = element.innerType
-        return (element as? KtUserType)?.referencedName
+        return element as? KtUserType
     }
 }

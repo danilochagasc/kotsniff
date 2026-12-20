@@ -1,7 +1,7 @@
 package br.com.kotsniff.analyzer.visitors
 
 import br.com.kotsniff.analyzer.index.CallSites
-import br.com.kotsniff.analyzer.index.CallSites.simpleName
+import br.com.kotsniff.analyzer.index.CallSites.writtenName
 import br.com.kotsniff.analyzer.index.FileSummarizer
 import br.com.kotsniff.analyzer.index.FileSummary
 import br.com.kotsniff.analyzer.index.ProjectIndex
@@ -43,7 +43,8 @@ import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
  *
  * Supported forms, in all styles that have them:
  * - `test("name") { }`, `"name" { }`, `"name" - { }`, `"name" should { }`;
- * - the same with a configuration: `test("name").config(...) { }`, `"name".config(...) - { }`;
+ * - the same with a configuration: `test("name").config(...) { }`, `"name".config(...) - { }` and, for
+ *   KotlinTest, `test("name") { }.config(...)`;
  * - data-driven blocks: `withData(...) { }`, a container if it declares blocks and a test otherwise;
  * - methods annotated with `@Test`, in AnnotationSpec.
  *
@@ -153,17 +154,8 @@ class KotestBlockExtractor(
 
     /** The context of `fun FunSpec.shared() { }`, whose blocks belong to every specification that calls it. */
     private fun extensionContext(function: KtNamedFunction): Context? {
-        val receiver = function.receiverTypeReference?.simpleName() ?: return null
-        val type = project.findClass(receiver, file)
-        val resolution =
-            if (type != null) {
-                project.specOf(type)
-            } else {
-                SpecStyle
-                    .ofReceiver(file.imports.originalName(receiver))
-                    ?.takeIf { file.imports.mayComeFrom(receiver, setOf(KotestDsl.ROOT_PACKAGE)) }
-                    ?.let(SpecResolution::Known)
-            } ?: return null
+        val receiver = function.receiverTypeReference?.writtenName() ?: return null
+        val resolution = project.specOfReceiver(receiver, file) ?: return null
         val name = listOf(file.imports.packageName, function.name.orEmpty()).filter { it.isNotEmpty() }.joinToString(".")
         return Context(spec = name, style = (resolution as? SpecResolution.Known)?.style)
     }
@@ -207,13 +199,13 @@ class KotestBlockExtractor(
         )
     }
 
-    /** `test("name").config(...) { }` and `"name".config(...) { }`. */
+    /** `test("name").config(...) { }`, `"name".config(...) { }` and `test("name") { }.config(...)`. */
     private fun configuredDeclaration(
         expression: KtQualifiedExpression,
         context: Context,
     ): Declaration? {
         val config = configCall(expression) ?: return null
-        val body = config.trailingLambda() ?: return null
+        val body = config.trailingLambda() ?: return configuredAfterBody(expression, config, context)
         val (name, form, function) =
             when (val target = expression.receiverExpression) {
                 is KtStringTemplateExpression -> {
@@ -246,6 +238,24 @@ class KotestBlockExtractor(
         )
     }
 
+    private fun configuredAfterBody(
+        expression: KtQualifiedExpression,
+        config: KtCallExpression,
+        context: Context,
+    ): Declaration? {
+        val declared = (expression.receiverExpression as? KtCallExpression)?.let { callDeclaration(it, context) } ?: return null
+        if (declared.form != Form.TEST) return null
+        val isDisabledByName = declared.enablement is Enablement.Disabled
+        return Declaration(
+            name = declared.name,
+            body = declared.body,
+            expression = expression,
+            form = Form.TEST,
+            enablement = if (isDisabledByName) declared.enablement else BlockConfiguration.enablementOf(config),
+            hasVirtualTime = BlockConfiguration.virtualTimeOf(config),
+        )
+    }
+
     /** `"name" { }`, `test("name") { }` and `withData(...) { }`. */
     private fun callDeclaration(
         call: KtCallExpression,
@@ -255,8 +265,14 @@ class KotestBlockExtractor(
         val callee = call.calleeExpression
         val (name, form, function) =
             if (callee is KtStringTemplateExpression) {
-                if (!context.acceptsStringInvoke() || call.valueArgumentList != null) return null
-                Triple(callee.content(), Form.TEST, null)
+                if (call.valueArgumentList != null) return null
+                val form =
+                    when {
+                        context.acceptsStringInvoke() -> Form.TEST
+                        context.style?.stringContainer == true -> Form.CONTAINER
+                        else -> return null
+                    }
+                Triple(callee.content(), form, null)
             } else {
                 named(call, context) ?: return null
             }
@@ -299,7 +315,7 @@ class KotestBlockExtractor(
         call: KtCallExpression,
         function: String,
     ): Boolean =
-        file.imports.mayComeFrom(function, setOf(KotestDsl.ROOT_PACKAGE)) &&
+        file.imports.mayComeFrom(function, KotestDsl.ROOT_PACKAGES) &&
             CallSites.of(call)?.let { project.resolve(it, file).isEmpty() } == true
 
     private fun factoryStyle(call: KtCallExpression): SpecStyle? {

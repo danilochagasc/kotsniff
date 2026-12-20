@@ -105,7 +105,7 @@ class LiteralRoles(
             link != null -> if (link == 0) actualRole else expectedBy(name)
             assertions.isGroup(call) -> if (argument.isLambda()) actualRole else LiteralRole.MATCHER_ARGUMENT
             !assertions.isAssertion(call.withReceiver()) -> null
-            name in MockkDsl.BLOCK_VERIFICATIONS -> inVerification(argument)
+            assertions.isMockVerification(call) -> inVerification(argument)
             name in AssertionVocabulary.EXPECTED_FIRST -> inComparison(call, argument, actualRole)
             AssertionVocabulary.isMatcherName(name) && !argument.isLambda() -> expectedBy(name)
             else -> actualRole

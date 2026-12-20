@@ -18,6 +18,12 @@ data class ImportTable(
     /** Qualified names explicitly imported as [name]; empty when it is not explicitly imported. */
     fun originsOf(name: String): List<String> = explicit[name].orEmpty()
 
+    /** [name], which may be dotted, with its first part replaced by the qualified name it is imported from. */
+    fun expand(name: String): String {
+        val first = name.substringBefore('.')
+        return (originsOf(first).firstOrNull() ?: first) + name.removePrefix(first)
+    }
+
     /** Name of the declaration behind [name], undoing an import alias. */
     fun originalName(name: String): String = originsOf(name).firstOrNull()?.substringAfterLast('.') ?: name
 

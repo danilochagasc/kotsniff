@@ -25,7 +25,8 @@ object CallCatalog {
         setOf("assertSoftly", "withClue", "asClue", "eventually", "continually", "retry", "until", "checkAll", "assertAll") +
             setOf("assertThrows", "assertThrowsExactly", "assertDoesNotThrow", "assertFails", "assertFailsWith", "expect") +
             setOf("forAll", "forNone", "forOne", "forSingle", "forSome", "forAny", "forExactly", "forAtLeast", "forAtLeastOne") +
-            setOf("forAtMost", "forAtMostOne")
+            setOf("forAtMost", "forAtMostOne", "forall", "inspecting", "extracting", "whenReady") +
+            setOf("assertNone", "verifyAll", "verifyNone")
 
     val IN_PLACE: Set<String> = SCOPE_FUNCTIONS + ITERATION + SUSPENDING + MEASURING + KOTEST_IN_PLACE
 
@@ -48,7 +49,7 @@ object CallCatalog {
             setOf("associate", "associateBy", "associateWith", "groupBy", "distinctBy", "fold", "foldIndexed", "reduce") +
             setOf("sumOf", "maxOf", "minOf", "maxByOrNull", "minByOrNull", "maxBy", "minBy", "sortedBy", "sortedByDescending") +
             setOf("sortedWith", "compareBy", "joinToString", "replace", "getOrElse", "getOrPut", "ifEmpty", "ifBlank", "zip") +
-            setOf("generateSequence", "lazy", "List", "MutableList", "Array", "recover", "mapCatching")
+            setOf("generateSequence", "lazy", "List", "MutableList", "Array", "recover", "mapCatching", "extracting")
 
     /** Functions that return the value of their lambda: it is used only if the call itself is. */
     val RETURNS_LAMBDA_RESULT: Set<String> =
@@ -61,7 +62,8 @@ object CallCatalog {
     val DISCARDS_LAMBDA_RESULT: Set<String> =
         setOf("forEach", "forEachIndexed", "onEach", "onEachIndexed", "also", "apply", "repeat", "launch", "thread") +
             setOf("measureTimeMillis", "measureNanoTime", "measureTime", "runTest", "assertSoftly", "checkAll") +
-            setOf("forOne", "forSingle", "forSome", "forAny", "forExactly", "forAtLeast", "forAtLeastOne", "forAtMost", "forAtMostOne")
+            setOf("forOne", "forSingle", "forSome", "forAny", "forExactly", "forAtLeast", "forAtLeastOne", "forAtMost", "forAtMostOne") +
+            setOf("forall", "inspecting", "whenReady", "assertNone")
 
     /**
      * Queries of the Kotlin standard library: they return a value computed from their receiver and
@@ -95,7 +97,7 @@ object CallCatalog {
     fun isRead(name: String): Boolean = !READ_WRITE.matches(name) && (name == "get" || ACCESSOR.matches(name) || name in STDLIB_QUERIES)
 
     /** Functions that wait for, or during, a change made by other code, as `delay` does. */
-    private val WAITING = setOf("eventually", "continually", "retry", "until")
+    private val WAITING = setOf("eventually", "continually", "retry", "until", "whenReady")
 
     /** In-place functions that add no effect of their own, so only their lambda has to be inspected (`use` closes its receiver). */
     val TRANSPARENT: Set<String> =

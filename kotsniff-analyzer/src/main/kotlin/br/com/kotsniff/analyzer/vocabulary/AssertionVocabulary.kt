@@ -12,6 +12,8 @@ object AssertionVocabulary {
     private const val KOTEST_DATA = "io.kotest.data"
     private const val KOTEST_INSPECTORS = "io.kotest.inspectors"
     private const val KOTEST_PROPERTY = "io.kotest.property"
+    private const val KOTLINTEST = KotestDsl.KOTLINTEST_PACKAGE
+    private const val KOTLINTEST_PROPERTIES = "io.kotlintest.properties"
     private const val JUNIT5 = "org.junit.jupiter.api"
     private const val JUNIT4 = "org.junit"
     private const val ASSERTJ = "org.assertj.core.api"
@@ -53,8 +55,8 @@ object AssertionVocabulary {
                 vararg packages: String,
             ) = names.forEach { getOrPut(it) { mutableSetOf() }.addAll(packages) }
             add(setOf("assert"), "kotlin")
-            add(KOTEST_SHOULD_FUNCTIONS, KotestDsl.ROOT_PACKAGE)
-            add(setOf("fail"), KOTEST_ASSERTIONS)
+            add(KOTEST_SHOULD_FUNCTIONS, *KotestDsl.ROOT_PACKAGES.toTypedArray())
+            add(setOf("fail"), KOTEST_ASSERTIONS, KOTLINTEST)
             add(KOTLIN_TEST_FUNCTIONS, KOTLIN_TEST)
             add(JUNIT5_FUNCTIONS, JUNIT5, JUNIT4)
             add(ASSERTJ_FUNCTIONS, ASSERTJ)
@@ -75,7 +77,7 @@ object AssertionVocabulary {
      * condition becomes true; Mockito's `verify(mock).call()` verifies an interaction.
      */
     private val ONLY_WHEN_IMPORTED: Map<String, Set<String>> =
-        mapOf("until" to setOf(KOTEST_ASSERTIONS), "verify" to setOf(MOCKITO))
+        mapOf("until" to setOf(KOTEST_ASSERTIONS, "io.kotlintest.until"), "verify" to setOf(MOCKITO))
 
     fun importedPackages(name: String): Set<String> = ONLY_WHEN_IMPORTED[name].orEmpty()
 
@@ -119,7 +121,17 @@ object AssertionVocabulary {
     private val ASSERTION_CLASSES = setOf("Assertions", "Assert", "AssertionsForClassTypes", "AssertionsForInterfaceTypes")
 
     private val LIBRARY_PACKAGES =
-        setOf("kotlin", KOTLIN_TEST, KOTEST_ASSERTIONS, JUNIT5, JUNIT4, ASSERTJ, MockkDsl.ROOT_PACKAGE)
+        setOf(
+            "kotlin",
+            KOTLIN_TEST,
+            KOTEST_ASSERTIONS,
+            KOTLINTEST,
+            "io.kotlintest.matchers",
+            JUNIT5,
+            JUNIT4,
+            ASSERTJ,
+            MockkDsl.ROOT_PACKAGE,
+        )
 
     /** Whether [receiver] names an assertion class or the package of an assertion library. */
     fun isAssertionOwner(receiver: String): Boolean = receiver.substringAfterLast('.') in ASSERTION_CLASSES || receiver in LIBRARY_PACKAGES
@@ -131,19 +143,28 @@ object AssertionVocabulary {
      */
     val AMBIGUOUS_QUANTIFIERS = setOf("forAll", "forNone")
 
-    const val PROPERTY_PACKAGE = KOTEST_PROPERTY
-    val INNER_ASSERTION_PACKAGES = setOf(KOTEST_DATA, KOTEST_INSPECTORS)
+    val PROPERTY_PACKAGES = setOf(KOTEST_PROPERTY, KOTLINTEST_PROPERTIES)
+    val INNER_ASSERTION_PACKAGES =
+        setOf(KOTEST_DATA, KOTEST_INSPECTORS, "io.kotlintest.data", "io.kotlintest.tables", "io.kotlintest.inspectors")
 
-    /** Functions that build the rows of a data table (`io.kotest.data`). */
+    /**
+     * Property tests of KotlinTest with a name that MockK also uses (`verifyAll`), or that is too common:
+     * they need an import from [BOOLEAN_PROPERTY_PACKAGES].
+     */
+    val BOOLEAN_PROPERTIES = setOf("verifyAll", "verifyNone")
+    val BOOLEAN_PROPERTY_PACKAGES = setOf(KOTLINTEST_PROPERTIES)
+
+    /** Functions that build a data table or its rows (`io.kotest.data`; in KotlinTest, `tables` and `properties`). */
     val TABLE_FUNCTIONS = setOf("row", "table")
 
     /**
      * Kotest collection inspectors: they require assertions in their lambda and add a verification of
-     * how many elements satisfy them, so their own arguments are part of an assertion.
+     * how many elements satisfy them, so their own arguments are part of an assertion. `forall` is the
+     * name that KotlinTest 3 and Kotest 4 gave to the `forAll` of the data tables.
      */
     private val INSPECTORS =
         setOf("forAll", "forNone", "forOne", "forSingle", "forSome", "forAny", "forExactly") +
-            setOf("forAtLeast", "forAtLeastOne", "forAtMost", "forAtMostOne")
+            setOf("forAtLeast", "forAtLeastOne", "forAtMost", "forAtMostOne", "forall")
 
     private val SHOULD_INSPECTORS = INSPECTORS.map { "should" + it.replaceFirstChar(Char::uppercase) }.toSet()
 
