@@ -191,7 +191,10 @@ object AssertionVocabulary {
     const val GROUPED_ASSERTIONS = "assertAll"
 
     /** Functions that throw unconditionally to mark that a point should not have been reached. */
-    val FAILURE_FUNCTIONS = setOf("fail", "shouldFail", "failBecauseExceptionWasNotThrown")
+    val FAILURE_FUNCTIONS = setOf("fail", "failBecauseExceptionWasNotThrown")
+
+    /** Function of Kotest that creates, without throwing it, the AssertionError of a failure: `throw failure("…")`. */
+    const val FAILURE_FACTORY = "failure"
 
     /** Types that catch the AssertionError thrown by [FAILURE_FUNCTIONS]. */
     val FAILURE_SUPERTYPES = setOf("AssertionError", "Error", "Throwable")

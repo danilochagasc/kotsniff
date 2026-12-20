@@ -9,6 +9,7 @@ import br.com.kotsniff.analyzer.utils.calleeName
 import br.com.kotsniff.analyzer.utils.toCodeLocation
 import br.com.kotsniff.analyzer.visitors.KotestBlock
 import br.com.kotsniff.analyzer.vocabulary.AssertionVocabulary
+import br.com.kotsniff.analyzer.vocabulary.KotestDsl
 import br.com.kotsniff.core.enums.ExclusionReason
 import br.com.kotsniff.core.enums.TestSmell.EXCEPTION_HANDLING
 import br.com.kotsniff.core.models.Diagnostic
@@ -137,9 +138,19 @@ class ExceptionHandlingDetector : TestSmellDetector {
     ): Boolean {
         val failure = failureOf(expression, context) ?: return false
         val thrown = ((failure as? KtThrowExpression)?.thrownExpression as? KtCallExpression)?.calleeName()
-        val isError = context.assertions.isFailure(failure) || thrown.orEmpty().endsWith("Error")
+        val isError = context.assertions.isFailure(failure) || thrown.orEmpty().endsWith("Error") || isKotestFailure(thrown, context)
         val supertypes = if (isError) AssertionVocabulary.FAILURE_SUPERTYPES else EXCEPTION_SUPERTYPES
         return caughtTypes(expression).any { it in supertypes || it == thrown }
+    }
+
+    private fun isKotestFailure(
+        function: String?,
+        context: DetectionContext,
+    ): Boolean {
+        val imports = context.file.imports
+        return function != null &&
+            imports.originalName(function) == AssertionVocabulary.FAILURE_FACTORY &&
+            imports.isImportedFrom(function, KotestDsl.ROOT_PACKAGES)
     }
 
     private fun caughtTypes(expression: KtTryExpression): List<String> =
