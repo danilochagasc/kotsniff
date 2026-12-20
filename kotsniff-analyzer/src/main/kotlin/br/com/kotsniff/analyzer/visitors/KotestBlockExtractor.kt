@@ -1,6 +1,7 @@
 package br.com.kotsniff.analyzer.visitors
 
 import br.com.kotsniff.analyzer.index.CallSites
+import br.com.kotsniff.analyzer.index.CallSites.functionType
 import br.com.kotsniff.analyzer.index.CallSites.writtenName
 import br.com.kotsniff.analyzer.index.FileSummarizer
 import br.com.kotsniff.analyzer.index.FileSummary
@@ -19,6 +20,7 @@ import br.com.kotsniff.core.models.TestBlockInfo
 import org.jetbrains.kotlin.psi.KtAnnotated
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtElement
@@ -28,18 +30,22 @@ import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtStringTemplateExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtTreeVisitorVoid
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.psi.psiUtil.containingClassOrObject
 
 /**
  * A PSI tree visitor that identifies Kotest blocks across the ten specification styles.
  *
  * A block is looked for only inside a Kotest specification (a class that extends one of the Kotest
  * styles, directly or through project classes found in the index), inside a test factory
- * (`funSpec { }`) or inside an extension function of a specification (`fun FunSpec.shared() { }`). The style decides which names declare a block; see [SpecStyle].
+ * (`funSpec { }`), inside an extension function of a specification (`fun FunSpec.shared() { }`) or
+ * inside a lambda whose declared type has a specification as receiver (`val body: FunSpec.() -> Unit = { }`).
+ * The style decides which names declare a block; see [SpecStyle].
  *
  * Supported forms, in all styles that have them:
  * - `test("name") { }`, `"name" { }`, `"name" - { }`, `"name" should { }`;
@@ -130,6 +136,10 @@ class KotestBlockExtractor(
         }
     }
 
+    override fun visitLambdaExpression(lambdaExpression: KtLambdaExpression) {
+        within(bodyContext(lambdaExpression) ?: context) { super.visitLambdaExpression(lambdaExpression) }
+    }
+
     override fun visitBinaryExpression(expression: KtBinaryExpression) {
         val declaration = context?.let { infixDeclaration(expression, it) }
         visit(declaration) { super.visitBinaryExpression(expression) }
@@ -156,8 +166,31 @@ class KotestBlockExtractor(
     private fun extensionContext(function: KtNamedFunction): Context? {
         val receiver = function.receiverTypeReference?.writtenName() ?: return null
         val resolution = project.specOfReceiver(receiver, file) ?: return null
-        val name = listOf(file.imports.packageName, function.name.orEmpty()).filter { it.isNotEmpty() }.joinToString(".")
+        // An anonymous function has the name of the property it is kept in.
+        val ownName = function.name ?: generateSequence(function.parent) { it.parent }.firstNotNullOfOrNull { (it as? KtProperty)?.name }
+        val name = listOf(file.imports.packageName, ownName.orEmpty()).filter { it.isNotEmpty() }.joinToString(".")
         return Context(spec = name, style = (resolution as? SpecResolution.Known)?.style)
+    }
+
+    /**
+     * The context of a lambda declared as the body of a specification: `val body: FunSpec.() -> Unit = { }` or
+     * `fun body(): FunSpec.() -> Unit = { }`. Inside a specification, it belongs to it and may only change the style.
+     */
+    private fun bodyContext(lambda: KtLambdaExpression): Context? {
+        val declaration = DeclaredLambda.declarationOf(lambda) ?: return null
+        val receiver =
+            declaration.typeReference
+                ?.functionType()
+                ?.receiverTypeReference
+                ?.writtenName() ?: return null
+        val style = (project.specOfReceiver(receiver, file) ?: return null).let { (it as? SpecResolution.Known)?.style }
+        return context?.copy(style = style) ?: Context(spec = qualifiedName(declaration), style = style)
+    }
+
+    /** Name of a declaration with its package and the class it is in, as the index writes it. */
+    private fun qualifiedName(declaration: KtCallableDeclaration): String {
+        val owner = declaration.containingClassOrObject?.let(CallSites::classPath)
+        return listOf(file.imports.packageName, owner.orEmpty(), declaration.name.orEmpty()).filter { it.isNotEmpty() }.joinToString(".")
     }
 
     private enum class Form {

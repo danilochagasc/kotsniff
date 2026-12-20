@@ -1,6 +1,7 @@
 package br.com.kotsniff.analyzer.index
 
 import br.com.kotsniff.analyzer.assertions.AssertionRecognizer
+import br.com.kotsniff.analyzer.index.CallSites.functionType
 import br.com.kotsniff.analyzer.index.CallSites.simpleName
 import br.com.kotsniff.analyzer.utils.calleeName
 import br.com.kotsniff.analyzer.utils.children
@@ -12,6 +13,7 @@ import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassOrObject
@@ -19,14 +21,12 @@ import org.jetbrains.kotlin.psi.KtCompanionBlock
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExperimentalApi
 import org.jetbrains.kotlin.psi.KtFile
-import org.jetbrains.kotlin.psi.KtFunctionType
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
-import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
+import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
-import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 
 /** First pass: reduces a syntax tree to the [FileSummary] needed to resolve names between files. */
@@ -61,6 +61,10 @@ class FileSummarizer(
             file.collectDescendantsOfType<KtCallExpression>().any { SpecStyle.ofFactory(it.calleeName().orEmpty()) != null } ||
             file.collectDescendantsOfType<KtNamedFunction>().any {
                 SpecStyle.ofReceiver(it.receiverTypeReference?.simpleName().orEmpty()) != null
+            } ||
+            file.collectDescendantsOfType<KtCallableDeclaration>().any {
+                val receiver = it.typeReference?.functionType()?.receiverTypeReference
+                it !is KtParameter && SpecStyle.ofReceiver(receiver?.simpleName().orEmpty()) != null
             }
 
     private class Source(
@@ -191,11 +195,5 @@ class FileSummarizer(
 
         private fun KtClass.isValueHolder(): Boolean =
             isData() || isEnum() || hasModifier(KtTokens.VALUE_KEYWORD) || hasModifier(KtTokens.INLINE_KEYWORD)
-
-        private fun KtTypeReference.functionType(): KtFunctionType? {
-            var element = typeElement
-            while (element is KtNullableType) element = element.innerType
-            return element as? KtFunctionType
-        }
     }
 }

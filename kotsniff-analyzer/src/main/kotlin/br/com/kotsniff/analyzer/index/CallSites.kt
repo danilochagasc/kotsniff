@@ -17,6 +17,7 @@ import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
+import org.jetbrains.kotlin.psi.KtFunctionType
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtNullableType
@@ -179,6 +180,13 @@ object CallSites {
                 generateSequence(type) { it.qualifier }.mapNotNull { it.referencedName }.toList()
             }?.reversed()
             ?.joinToString(".")
+
+    /** The function type, also when it is nullable: `(FunSpec.() -> Unit)?`. */
+    fun KtTypeReference.functionType(): KtFunctionType? {
+        var element = typeElement
+        while (element is KtNullableType) element = element.innerType
+        return element as? KtFunctionType
+    }
 
     private fun KtTypeReference.userType(): KtUserType? {
         var element = typeElement
