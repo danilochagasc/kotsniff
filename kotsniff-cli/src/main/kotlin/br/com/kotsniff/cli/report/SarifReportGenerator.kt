@@ -89,6 +89,8 @@ class SarifReportGenerator : ReportGenerator {
                                             buildJsonObject {
                                                 put("file", failed.filePath)
                                                 put("reason", failed.reason)
+                                                failed.line?.let { put("line", it) }
+                                                failed.message?.let { put("message", it) }
                                             },
                                         )
                                     }

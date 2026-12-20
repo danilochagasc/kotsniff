@@ -8,6 +8,7 @@ import br.com.kotsniff.analyzer.index.FileSummary
 import br.com.kotsniff.analyzer.index.ProjectIndex
 import br.com.kotsniff.analyzer.index.TestCode
 import br.com.kotsniff.analyzer.parser.KotlinParser
+import br.com.kotsniff.analyzer.parser.SyntaxError
 import br.com.kotsniff.analyzer.visitors.KotestBlockExtractor
 import br.com.kotsniff.core.enums.Severity
 import br.com.kotsniff.core.enums.TestSmell
@@ -21,16 +22,18 @@ import org.jetbrains.kotlin.psi.KtFile
  * The outcome of analysing a single file.
  *
  * @property diagnostics The detected smells.
- * @property hasSyntaxErrors Whether the file could not be fully parsed.
+ * @property syntaxError Why the file could not be parsed, or `null` when it is valid.
  * @property excluded Candidates discarded by a documented rule.
  * @property blocks Tests and containers declared in the file, in source order.
  */
 data class FileAnalysisResult(
     val diagnostics: List<Diagnostic>,
-    val hasSyntaxErrors: Boolean,
+    val syntaxError: SyntaxError? = null,
     val excluded: List<ExcludedCandidate> = emptyList(),
     val blocks: List<TestBlockInfo> = emptyList(),
-)
+) {
+    val hasSyntaxErrors: Boolean get() = syntaxError != null
+}
 
 /** A Kotlin file given to [KotSniffEngine.analyzeProject]. */
 data class SourceFile(
@@ -79,7 +82,7 @@ class KotSniffEngine(
         code: String,
         filePath: String,
         isTestPath: Boolean = TestCode.isTestPath(filePath),
-    ): FileSummary? = parse(code)?.let { summarizer.summarize(it, filePath, isTestPath) }
+    ): FileSummary? = parse(code).takeIf { KotlinParser.syntaxErrorOf(it) == null }?.let { summarizer.summarize(it, filePath, isTestPath) }
 
     /**
      * Second pass: like [analyze], but with an [index] of the project and all the information about the
@@ -92,7 +95,8 @@ class KotSniffEngine(
     ): FileAnalysisResult {
         // A malformed file cannot be analysed reliably: report it as failed
         // instead of emitting diagnostics derived from a partial PSI tree.
-        val file = parse(code) ?: return FileAnalysisResult(emptyList(), hasSyntaxErrors = true)
+        val file = parse(code)
+        KotlinParser.syntaxErrorOf(file)?.let { return FileAnalysisResult(emptyList(), it) }
         val summary = index?.file(filePath) ?: summarizer.summarize(file, filePath)
         val projectIndex = index ?: ProjectIndex(listOf(summary))
 
@@ -109,7 +113,6 @@ class KotSniffEngine(
                 detections.flatMap { it.diagnostics }.sortedWith(
                     compareBy(LOCATION_ORDER, Diagnostic::location).thenBy { it.ruleId },
                 ),
-            hasSyntaxErrors = false,
             excluded =
                 detections.flatMap { it.excluded }.sortedWith(
                     compareBy(LOCATION_ORDER, ExcludedCandidate::location).thenBy { it.ruleId },
@@ -124,10 +127,7 @@ class KotSniffEngine(
         return files.map { analyzeDetailed(it.code, it.path, index) }
     }
 
-    private fun parse(code: String): KtFile? =
-        KotlinParser
-            .parse(code.removePrefix("\uFEFF").replace("\r\n", "\n"))
-            .takeUnless(KotlinParser::hasSyntaxErrors)
+    private fun parse(code: String): KtFile = KotlinParser.parse(code.removePrefix("\uFEFF").replace("\r\n", "\n"))
 
     /** Records the block of every result and applies the configured severities. */
     private fun Detection.attributedTo(block: TestBlockInfo): Detection =

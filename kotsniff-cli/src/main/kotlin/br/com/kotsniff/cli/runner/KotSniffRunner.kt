@@ -106,7 +106,7 @@ class KotSniffRunner(
             val code = source.file.readText()
             val lines = if (code.isEmpty()) 0 else code.lines().size
             val analysis = engine.analyzeDetailed(code, source.path, index)
-            Outcome(analysis, lines, if (analysis.hasSyntaxErrors) FailedFile(source.path, "syntax error") else null)
+            Outcome(analysis, lines, analysis.syntaxError?.let { FailedFile(source.path, "syntax error", it.line, it.message) })
         } catch (e: IOException) {
             failed(source, "I/O error: ${e.message}")
         } catch (e: RuntimeException) {
@@ -120,7 +120,7 @@ class KotSniffRunner(
     private fun failed(
         source: Source,
         reason: String,
-    ) = Outcome(FileAnalysisResult(emptyList(), hasSyntaxErrors = false), 0, FailedFile(source.path, reason))
+    ) = Outcome(FileAnalysisResult(emptyList()), 0, FailedFile(source.path, reason))
 
     private fun summarize(
         outcomes: List<Outcome>,

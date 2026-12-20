@@ -91,7 +91,7 @@ class MarkdownReportGenerator : ReportGenerator {
                     appendLine("## Failed to analyse")
                     appendLine("The following files could not be analysed:")
                     appendLine()
-                    report.failedFiles.forEach { file -> appendLine("- `${file.filePath}` (${file.reason})") }
+                    report.failedFiles.forEach { file -> appendLine("- `${file.filePath}` (${inline(file.describe())})") }
                     appendLine()
                 }
             }

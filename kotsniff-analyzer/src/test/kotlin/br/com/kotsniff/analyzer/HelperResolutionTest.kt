@@ -36,6 +36,11 @@ class HelperResolutionTest :
             result.excluded.single().metadata shouldBe mapOf("helper" to "app.check", "helperLocation" to "$checks:3")
         }
 
+        test("a function of a companion block is called through the class") {
+            val source = "package app\nclass Checks { companion { fun check(x: Int) { x shouldBe 1 } } }"
+            analyze("Checks.check(1)", checks to source).isHelper() shouldBe true
+        }
+
         test("a helper that only calls others is followed, and recursion ends") {
             val source =
                 """

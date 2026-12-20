@@ -136,11 +136,24 @@ class ReportConsistencyTest :
             text.lines().count { it.startsWith("````") } shouldBe 2
         }
 
-        test("SARIF lists the files that could not be analysed") {
-            val failed = report.copy(failedFiles = listOf(FailedFile("src/Broken.kt", "syntax error")))
-            val file = tempFile(".sarif")
-            SarifReportGenerator().generate(failed, file, file.parentFile)
-            file.readText() shouldContain "src/Broken.kt"
+        test("every format tells which files could not be analysed, where and why") {
+            val failed = report.copy(failedFiles = listOf(FailedFile("src/Broken.kt", "syntax error", 7, "Expecting '}'")))
+            val generators =
+                listOf(
+                    JsonReportGenerator(),
+                    SarifReportGenerator(),
+                    MarkdownReportGenerator(),
+                    TextReportGenerator(),
+                    HtmlReportGenerator(),
+                )
+            generators.forEach { generator ->
+                val file = tempFile(".out")
+                generator.generate(failed, file, file.parentFile)
+                val text = file.readText().replace("&#39;", "'")
+                text shouldContain "src/Broken.kt"
+                text shouldContain "Expecting '}'"
+                text.contains("at line 7") || text.contains("\"line\": 7") shouldBe true
+            }
         }
 
         test("HTML escapes the source, message and path for hostile content") {

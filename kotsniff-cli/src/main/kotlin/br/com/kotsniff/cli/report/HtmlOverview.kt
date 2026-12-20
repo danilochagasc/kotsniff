@@ -122,7 +122,7 @@ internal class HtmlOverview(
     private fun failures(): String =
         card("Files that could not be analysed", "They have no findings in this report.", "card failed") {
             append("<ul class=\"facts body\">")
-            report.failedFiles.forEach { append("<li><code>${escape(it.filePath)}</code>: ${escape(it.reason)}</li>") }
+            report.failedFiles.forEach { append("<li><code>${escape(it.filePath)}</code>: ${escape(it.describe())}</li>") }
             append("</ul>")
         }
 

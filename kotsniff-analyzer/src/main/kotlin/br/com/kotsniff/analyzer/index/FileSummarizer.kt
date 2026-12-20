@@ -15,7 +15,9 @@ import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtCompanionBlock
 import org.jetbrains.kotlin.psi.KtElement
+import org.jetbrains.kotlin.psi.KtExperimentalApi
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtFunctionType
 import org.jetbrains.kotlin.psi.KtLambdaExpression
@@ -125,7 +127,7 @@ class FileSummarizer(
                 name = declaration.name ?: return null,
                 packageName = imports.packageName,
                 owner = owner,
-                isStatic = enclosing is KtObjectDeclaration,
+                isStatic = enclosing is KtObjectDeclaration || isInCompanionBlock(declaration),
                 receiverType = receiverType,
                 parameterNames = parameters.names,
                 minArguments = parameters.min,
@@ -141,6 +143,10 @@ class FileSummarizer(
                 isTestCode = isTestCode,
             )
         }
+
+        /** `companion { fun check() { } }`, whose members are called through the class. */
+        @OptIn(KtExperimentalApi::class)
+        private fun isInCompanionBlock(declaration: KtElement): Boolean = declaration.parent?.parent is KtCompanionBlock
 
         /** The class or block a declaration belongs to, or `null` at the top level. */
         private fun enclosingScope(declaration: KtElement): PsiElement? =

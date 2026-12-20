@@ -99,7 +99,7 @@ class TerminalPrinter(
 
         echo("\n${paint(YELLOW, "[WARN]")} ${failedFiles.size} file(s) could not be analysed:", false)
         failedFiles.forEach { file ->
-            echo("  - ${file.filePath} (${file.reason})", false)
+            echo("  - ${file.filePath} (${file.describe()})", false)
         }
     }
 

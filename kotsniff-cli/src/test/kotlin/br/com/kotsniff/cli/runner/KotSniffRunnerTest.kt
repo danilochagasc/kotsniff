@@ -69,7 +69,10 @@ class KotSniffRunnerTest :
                 val summary = runner.scanDirectory(dir)
 
                 summary.failedFiles.map { it.filePath } shouldContain "Broken.kt"
-                summary.failedFiles.first { it.filePath == "Broken.kt" }.reason shouldBe "syntax error"
+                val failure = summary.failedFiles.single { it.filePath == "Broken.kt" }
+                failure.reason shouldBe "syntax error"
+                failure.line shouldBe 1
+                failure.describe() shouldBe "syntax error at line 1: ${failure.message}"
                 // Diagnostics only come from the valid file.
                 summary.diagnostics.map { it.location.filePath }.toSet() shouldBe setOf("Good.kt")
             } finally {

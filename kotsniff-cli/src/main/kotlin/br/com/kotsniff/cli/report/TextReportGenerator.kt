@@ -59,7 +59,7 @@ class TextReportGenerator : ReportGenerator {
 
                 if (report.failedFiles.isNotEmpty()) {
                     appendLine("\nFailed to analyse:")
-                    report.failedFiles.forEach { file -> appendLine("  - ${file.filePath} (${file.reason})") }
+                    report.failedFiles.forEach { file -> appendLine("  - ${file.filePath} (${file.describe()})") }
                 }
             }
         outputFile.writeText(content)
