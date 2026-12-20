@@ -12,7 +12,7 @@ import br.com.kotsniff.core.models.TestBlockInfo
 
 /** Small builders shared by CLI tests. */
 object TestReports {
-    const val TOOL_VERSION = "0.3.0"
+    const val TOOL_VERSION = "0.4.0"
 
     fun diagnostic(
         path: String = "src/Test.kt",

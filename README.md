@@ -1,7 +1,7 @@
 # KotSniff
 
 KotSniff is a static analyser that detects **test smells** in Kotlin test suites
-written with **Kotest** and **MockK**. It parses Kotlin source into PSI, without
+written with **Kotest** (also under its old name, **KotlinTest**) and **MockK**. It parses Kotlin source into PSI, without
 resolving types, and reports every finding — and every candidate it decided *not*
 to report — in several formats.
 
@@ -156,6 +156,8 @@ project that asserts, directly or through other functions, it is excluded as
   declare Kotest tests.
 
 When several functions match and not all of them assert, the finding is kept.
+A test whose body is computed or declared in another file (`test("x", makeBody())`) counts as a test, but
+nothing is known about its assertions: unless one is visible, it is excluded as `BODY_NOT_ANALYSED`.
 `@Test(expected = X::class)` of AnnotationSpec counts as an assertion.
 
 Metadata: `emptyBody`, `helperCandidates`; in exclusions, `helper`, `helperLocation` and
@@ -198,7 +200,7 @@ the metadata `pattern`:
 
 | `pattern` | Meaning |
 |---|---|
-| `EXPECTS_EXCEPTION` | the `try` ends with `fail()`, `error()` or `throw`, not caught by its own handlers: the test fails if the exception does not occur. **The only one that `shouldThrow` can replace without changing what is verified** |
+| `EXPECTS_EXCEPTION` | the `try` ends with `fail()`, `error()` or `throw` (also `throw failure()` of Kotest), not caught by its own handlers: the test fails if the exception does not occur. **The only one that `shouldThrow` can replace without changing what is verified** |
 | `VERIFIES_IF_THROWN` | a handler makes assertions, but the `try` passes if nothing is thrown |
 | `CAPTURES_OUTCOME` | the `try` is used as a value, or a handler assigns a variable read later; the effect depends on that use |
 | `RETHROWS` | a handler ends with `throw` |
@@ -272,16 +274,34 @@ Whether a function asserts is computed to a fixed point, so recursion needs no d
 ### Test blocks
 
 Rules inspect **leaf tests**; containers are never inspected directly, and nothing inside a
-leaf is taken for another test. Blocks are found in classes that extend a Kotest style,
-directly or through base classes in any analysed file, and in test factories
-(`funSpec { }`, `stringSpec { }`, …).
+leaf is taken for another test. Blocks are found in:
+
+- classes that extend a Kotest style, directly or through base classes in any analysed file;
+- test factories (`funSpec { }`, `stringSpec { }`, …);
+- extension functions of a style or of its scopes: `fun FunSpec.shared() { }`;
+- lambdas whose declared type has a style or scope as receiver: `val body: FunSpec.() -> Unit = { }`, or
+  the ones returned by `fun body(): FunSpec.() -> Unit`.
+
+In the last two, tests count once, where they are written, whatever the number of specifications that use them.
 
 - **Styles:** StringSpec, FunSpec, BehaviorSpec, DescribeSpec, ShouldSpec, ExpectSpec,
   FreeSpec, WordSpec, FeatureSpec and AnnotationSpec. The style decides which names declare
   a block: `expect("x") { }` is a test only in ExpectSpec.
-- **Configuration:** `test("x").config(...) { }`, `"x".config(...) { }`, `"x".config(...) - { }`.
+- **Configuration:** `test("x").config(...) { }`, `"x".config(...) { }`, `"x".config(...) - { }` and, until
+  KotlinTest 3.0, `test("x") { }.config(...)`.
+- **Names:** any expression in the functions (`test(case.name) { }`) and in `name - { }` of FreeSpec. In
+  `name { }` and `name should { }`, which have other meanings in Kotlin, the name must certainly be text: a
+  literal, a concatenation that starts with text, `X::f.name`, or a variable or property declared as `String`
+  in the analysed code. `case.description { }` counts if the type of `case` is evident, or if `case` is the
+  element of an iteration and the file itself declares the property; otherwise it is not a test.
+- **Bodies:** a lambda after the call or inside the parentheses, or a `val` or function of the same file
+  (`test("x", body)`, `withData(rows, ::check)`). A body shared by several tests is analysed in each one.
 - **Data-driven:** `withData` and the variants of Kotest 6 (`withTests`, `withContexts`, …) are
   containers when their lambda declares blocks, and one test otherwise.
+- **KotlinTest** (`io.kotlintest`, 2.x and 3.x): the same ten styles and their abstract bases, with the blocks
+  that Kotest dropped: `"name" { }` as a container of ShouldSpec, and `and` in DescribeSpec and FeatureSpec.
+- **Sources of Kotest:** when they are part of the analysed code, its styles, scopes, data functions and
+  matchers are recognised by their package. A class of the project called `FunSpec` in another package is not a style.
 - **Unknown base class:** a class whose base is not in the analysed sources is a spec when
   the base name ends with `Spec`. Its style is unknown, so a block needs a name given as text.
 
@@ -289,18 +309,20 @@ directly or through base classes in any analysed file, and in test factories
 
 - Matchers: `a shouldBe b`, `a.shouldBe(b)`, and calls on an implicit receiver if the matcher
   is imported from Kotest or declared by the project.
-- Functions of Kotest, kotlin.test, JUnit 4/5, AssertJ, Hamcrest, Truth, Strikt and MockK, called
+- Functions of Kotest, KotlinTest, kotlin.test, JUnit 4/5, AssertJ, Hamcrest, Truth, Strikt and MockK, called
   **without a receiver** or through an assertion class (`Assertions.assertThrows`). With any
   other receiver they are methods of the domain: `signature.verify(x)`, `logger.error(x)`.
 - An import from another library, or a declaration of the project with the same name, changes
   the meaning; a declaration of the project counts if its body asserts.
 - Fluent chains count as a whole, and only if some call verifies: `assertThat(x).isEqualTo(y)`.
-- `forAll`/`forNone` of the property module assert through their boolean result.
+- `forAll`/`forNone` of the property module, and `verifyAll`/`verifyNone` of KotlinTest, assert through their
+  boolean result.
 - `assertSoftly`, `withClue`, `assertAll`, `checkAll`, `eventually`, data tables and collection
   inspectors only run the assertions inside them.
 - `every { }`/`coEvery { }` is stubbing, not an assertion.
 
-The vocabulary was checked against the sources of Kotest 5.9.1 and 6.3.0, MockK 1.13.14,
+The vocabulary was checked against the sources of Kotest 5.9.1 and 6.3.0, KotlinTest 2.0.7, 3.0.6,
+3.1.11, 3.2.1, 3.3.3 and 3.4.2, MockK 1.13.14,
 kotlin-test 2.0.0, JUnit 5.11.4 and 4.13.2, AssertJ 3.26.3, Hamcrest 2.2, Truth 1.4.4,
 Strikt 0.34.1, Mockito 5.14.2 and kotlinx.coroutines 1.8.1.
 
@@ -326,7 +348,7 @@ same input differ only in the elapsed time.
 
 | Field | Content |
 |---|---|
-| `schemaVersion`, `toolVersion` | `3`, `0.3.0` |
+| `schemaVersion`, `toolVersion` | `3`, `0.4.0` |
 | `toolCommit` | commit KotSniff was built from, with `-dirty` if there were uncommitted changes |
 | `projectName`, `projectCommit` | analysed directory; its commit, when it is the root of a git checkout |
 | `configuration` | effective settings: `reportDelay`, `allowedNumbers`, `disabledRules`, `severities`, `assertionFunctions`, `exclude` |
@@ -337,15 +359,24 @@ same input differ only in the elapsed time.
 | `smellInstances[]` | `ruleId`, `blockId`, `occurrences`, `locations` |
 | `smells[]` | one entry per occurrence: rule, severity, message, `location`, `codeSnippet`, `metadata`, `testBlock`, `relatedLocations` |
 | `excludedCandidates[]` | `ruleId`, `reason`, `explanation`, `location`, `codeSnippet`, `testBlock`, `relatedLocations`, `metadata` |
-| `failedFiles[]` | files that could not be analysed |
+| `failedFiles[]` | files that could not be analysed: `filePath`, `reason` and, for syntax errors, the `line` and the `message` of the parser |
+| `specsWithoutTests[]` | specifications in which no test was recognised: `spec`, `filePath`, `line`, `style`, `testsDeclaredIn` |
 
 A `testBlock` has `id`, `name`, `kind` (`TEST`, `CONTAINER`, `SPEC`), `containers`, `spec`,
 `style`, `filePath`, `line`, `endLine` and `disabledBy`. The `id` is
 `path::spec::container > name`, plus `#2`, `#3`, … for repeated names. It does not use line
 numbers, so it survives edits elsewhere in the file.
 
+`specsWithoutTests` shows what may have been missed. Abstract classes are left out, because they do not run.
+`testsDeclaredIn` names the declarations used by the specification in which tests were recognised, such as
+a base class or a function with its body; when it is empty, the specification has no tests or is written in a
+way that KotSniff does not know.
+
 Lines are counted as line breaks plus one: blank lines, comments and the empty line after a
 final line break are included.
+
+KotSniff 0.4.0 added `failedFiles[].line`, `failedFiles[].message`, `specsWithoutTests` and the exclusion reason
+`BODY_NOT_ANALYSED`. Nothing was renamed or removed, so the version of the schema is the same.
 
 Changes from version 2: `totalFilesScanned` and `totalLinesOfCode`, which were mistaken for
 totals of test code, became `sources`; `smellsFound` became `occurrences`; `smellsByType`
@@ -384,10 +415,11 @@ repositories and is out of scope here.
 - A lambda argument is assumed to **execute**, and so is a local function declared in the
   test; an assertion that never runs is still counted.
 - Property getters, operators and accessors are assumed to be reads in Duplicate Assert.
-- Tests declared by an extension function (`fun FunSpec.shared() { test("x") { } }`, also on the
-  root and container scopes of each style) count once, where they are declared, whatever the
-  number of specifications that call it. Functions kept in variables
-  (`val shared: FunSpec.() -> Unit = { … }`) are not extracted.
+- Functions of the project that wrap Kotest under another name (`scenarioOf("x") { }` that calls `test`) are
+  not followed, and neither are specifications created as anonymous objects (`object : FunSpec({ })`).
+  Specifications without any recognised test are listed in `specsWithoutTests`.
+- A body in a variable declared without a type (`val body = { test("x") { } }`) opens no specification.
+- `throw AssertionError("…")` is not an assertion for Unknown Test.
 - Duplicate Assert does not follow a function kept in a variable and given to a query
   (`xs.map(save)`), nor a reference to a function of a library type (`files.map(File::delete)`).
 - A helper called on the receiver of a lambda (`robot { seesTitle() }`) is not followed: the test is
@@ -399,8 +431,10 @@ repositories and is out of scope here.
 - A `withData` test counts once, whatever the number of rows.
 - Duplicate Assert does not detect equivalent assertions written differently.
 - Files with syntax errors, or nested too deeply to be visited, are reported as failed and **not**
-  analysed; the others are not affected. The parser is the
-  one of Kotlin 2.1.20, the first that accepts context parameters.
+  analysed; the others are not affected. The parser is the one of Kotlin 2.5.0, which reads context
+  parameters, both forms of destructuring (`val [a, b] = p`, `(val a = x) = p`) and companion blocks without
+  enabling any feature. Errors inside documentation comments are ignored. Templates (`${PACKAGE_NAME}`) and
+  test data with several files in one are not valid Kotlin.
 - Ignored tests are also analysed by the other rules; `disabledBy` tells them apart.
 
 ## Reproducibility
@@ -410,6 +444,18 @@ repositories and is out of scope here.
 cat kotsniff-analyzer/build/corpus-metrics.csv
 kotsniff -p <dir> -f json -o report.json
 ```
+
+## Changes in 0.4.0
+
+- KotlinTest is recognised with the same quality as Kotest: assertions, properties, tables, inspectors,
+  styles, scopes and settings.
+- The sources of Kotest may be part of the analysed code.
+- New places and forms of tests: bodies of specifications in functions and properties, computed names, and
+  bodies inside the parentheses, in variables or in functions.
+- Parser of Kotlin 2.5.0; failed files tell the line and the message of the error.
+- `specsWithoutTests` lists the specifications in which no test was recognised.
+- `try { …; throw failure("…") } catch (e: Exception)` expects an exception, because `failure` of Kotest creates
+  an `AssertionError`; a `try` that ends with `shouldFail { }` does not.
 
 ## Changes in 0.3.0
 
