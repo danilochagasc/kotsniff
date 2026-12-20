@@ -129,6 +129,7 @@ class KotSniffRunner(
     ): ScanSummary {
         val withTests = outcomes.filter { it.analysis.blocks.isNotEmpty() }
         val blocks = withTests.flatMap { it.analysis.blocks }
+        val declaringTests = blocks.filter { it.kind == BlockKind.TEST }.map { it.spec }.toSet()
         return ScanSummary(
             sources =
                 SourceTotals(
@@ -144,6 +145,10 @@ class KotSniffRunner(
             diagnostics = outcomes.flatMap { it.analysis.diagnostics },
             excluded = outcomes.flatMap { it.analysis.excluded },
             failedFiles = outcomes.mapNotNull { it.failure },
+            specsWithoutTests =
+                outcomes.flatMap { it.analysis.specsWithoutTests }.map { spec ->
+                    spec.copy(testsDeclaredIn = spec.testsDeclaredIn.filter { it in declaringTests })
+                },
         )
     }
 

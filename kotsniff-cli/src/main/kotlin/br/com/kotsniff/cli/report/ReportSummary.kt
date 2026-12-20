@@ -14,6 +14,7 @@ internal object ReportSummary {
                 "Kotlin files scanned, including production code: $kotlinFiles ($kotlinLines lines)",
                 "Files with Kotest tests: $testFiles ($testFileLines lines)",
                 "Tests: $tests, in $containers container(s)",
+                "Specifications without recognised tests: ${report.specsWithoutTests.size}",
                 "Files ignored: $ignoredFiles ($ignoredBuildFiles in build directories)",
                 "Files that could not be analysed: ${report.failedFiles.size}",
                 "Smells: ${report.instances} instance(s) (one per test block and smell), ${report.occurrences} occurrence(s)",

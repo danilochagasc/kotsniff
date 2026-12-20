@@ -19,11 +19,13 @@ import br.com.kotsniff.analyzer.vocabulary.SpecStyle
 import br.com.kotsniff.core.models.BlockKind
 import br.com.kotsniff.core.models.DisabledBy
 import br.com.kotsniff.core.models.TestBlockInfo
+import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtAnnotated
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
+import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtElement
@@ -34,6 +36,7 @@ import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtStringTemplateExpression
@@ -82,6 +85,16 @@ class KotestBlockExtractor(
     /** Specification classes that were found, whether or not they declare tests. */
     val foundSpecs: List<KotestBlock> get() = specs.toList()
 
+    /** Specifications that can run and in which no test was recognised. */
+    val specsWithoutTests: List<KotestBlock>
+        get() {
+            val withTests = blocks.filter { it.info.kind == BlockKind.TEST }.map { it.info.spec }.toSet()
+            return specs.filter { it.info.spec !in withTests && (it.body as KtClassOrObject).canRun() }
+        }
+
+    private fun KtClassOrObject.canRun(): Boolean =
+        NOT_INSTANTIABLE.none(::hasModifier) && (this as? KtClass)?.let { it.isInterface() || it.isEnum() } != true
+
     private lateinit var file: FileSummary
     private lateinit var project: ProjectIndex
     private lateinit var text: TextEvidence
@@ -116,7 +129,8 @@ class KotestBlockExtractor(
                     style = (resolution as? SpecResolution.Known)?.style,
                     specDisabled = enablement is Enablement.Disabled,
                     hasVirtualTime = BlockConfiguration.virtualTimeOf(classOrObject) == true,
-                ).also { specs.add(specBlock(classOrObject, it, enablement)) }
+                    // The companion has the path of its class, which was already found.
+                ).also { if (!classOrObject.isCompanion()) specs.add(specBlock(classOrObject, it, enablement)) }
             } else {
                 null
             }
@@ -625,4 +639,10 @@ class KotestBlockExtractor(
             .first(usedIds::add)
 
     private fun KtStringTemplateExpression.content(): String = entries.joinToString("") { it.text }
+
+    private fun KtClassOrObject.isCompanion(): Boolean = this is KtObjectDeclaration && isCompanion()
+
+    private companion object {
+        val NOT_INSTANTIABLE = listOf(KtTokens.ABSTRACT_KEYWORD, KtTokens.SEALED_KEYWORD)
+    }
 }

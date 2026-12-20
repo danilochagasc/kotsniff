@@ -346,6 +346,19 @@ class ProjectIndex(
 
     private fun libraryStyle(type: ClassSummary): SpecResolution? = SpecStyle.ofLibraryClass(type.qualifiedName)?.let(SpecResolution::Known)
 
+    /**
+     * Qualified names of the declarations of the project that may hold the tests of the specification [name]:
+     * its base classes, and the functions and lambdas in variables that it uses.
+     */
+    fun declarationsUsedBy(
+        name: String,
+        calls: List<CallSite>,
+        file: FileSummary,
+    ): Set<String> {
+        val bases = findClass(name, file)?.let(::hierarchyOf).orEmpty().map { it.qualifiedName }
+        return (bases + calls.flatMap { resolve(it, file) }.map { it.qualifiedName }).toSet()
+    }
+
     /** Whether [call] runs a function of the project, other than the one of Kotest, whose sources may be analysed. */
     fun isDeclaredByProject(
         call: CallSite,

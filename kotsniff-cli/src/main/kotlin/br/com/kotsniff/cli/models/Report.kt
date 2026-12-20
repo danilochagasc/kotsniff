@@ -3,6 +3,7 @@ package br.com.kotsniff.cli.models
 import br.com.kotsniff.core.enums.TestSmell
 import br.com.kotsniff.core.models.Diagnostic
 import br.com.kotsniff.core.models.ExcludedCandidate
+import br.com.kotsniff.core.models.SpecWithoutTests
 import kotlinx.serialization.Serializable
 
 /**
@@ -25,6 +26,7 @@ import kotlinx.serialization.Serializable
  * @property smellInstances The instances, each with its occurrences.
  * @property smells The occurrences.
  * @property excludedCandidates Code that looks like a smell but was discarded by a documented rule.
+ * @property specsWithoutTests Specifications in which no test was recognised.
  */
 @Serializable
 data class Report(
@@ -44,6 +46,7 @@ data class Report(
     val smells: List<Diagnostic>,
     val excludedCandidates: List<ExcludedCandidate> = emptyList(),
     val failedFiles: List<FailedFile> = emptyList(),
+    val specsWithoutTests: List<SpecWithoutTests> = emptyList(),
 ) {
     companion object {
         /**
@@ -51,7 +54,7 @@ data class Report(
          *
          * Version 3 (KotSniff 0.3.0) adds blocks, instances, exclusions and the effective configuration,
          * and replaces `totalFilesScanned`/`totalLinesOfCode`, which were mistaken for totals of test
-         * code, with [sources].
+         * code, with [sources]. KotSniff 0.4.0 only added fields, so the version is the same.
          */
         const val SCHEMA_VERSION = 3
 
@@ -96,6 +99,7 @@ data class Report(
                 smells = scan.diagnostics,
                 excludedCandidates = scan.excluded,
                 failedFiles = scan.failedFiles,
+                specsWithoutTests = scan.specsWithoutTests,
             )
         }
     }

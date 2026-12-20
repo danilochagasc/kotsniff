@@ -3,6 +3,7 @@ package br.com.kotsniff.cli.runner
 import br.com.kotsniff.analyzer.KotSniffEngine
 import br.com.kotsniff.core.enums.ExclusionReason
 import br.com.kotsniff.core.enums.TestSmell
+import br.com.kotsniff.core.models.SpecWithoutTests
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.shouldBe
@@ -181,6 +182,59 @@ class KotSniffRunnerTest :
                 val summary = KotSniffRunner(KotSniffEngine.createDefault()).scanDirectory(File(dir, "src/test/project"))
                 summary.excluded shouldBe emptyList()
                 summary.diagnostics.map { it.ruleId } shouldBe listOf(TestSmell.UNKNOWN_TEST)
+            } finally {
+                deleteRecursively(dir)
+            }
+        }
+
+        test("lists the specifications in which no test was recognised") {
+            val style = "import io.kotest.core.spec.style.FunSpec\n"
+            val dir =
+                newProject(
+                    "src/test/kotlin/Custom.kt" to "package p\n${style}\nclass Custom : FunSpec({ scenarioOf(\"a\") { } })",
+                    "src/test/kotlin/Empty.kt" to "package p\n${style}class Empty : FunSpec({ context(\"c\") { } })",
+                    "src/test/kotlin/Unknown.kt" to "class Unknown : CompanySpec({ run() })",
+                    "src/test/kotlin/Found.kt" to
+                        "package p\n${style}class Found : FunSpec({ test(\"a\") { } }) { companion object { val x = 1 } }",
+                    "src/test/kotlin/Base.kt" to "package p\n${style}abstract class Base : FunSpec()",
+                    "src/test/kotlin/Plain.kt" to "package p\nclass Plain { fun run() { } }",
+                )
+            try {
+                val specs = KotSniffRunner(KotSniffEngine.createDefault()).scanDirectory(dir).specsWithoutTests
+                specs shouldBe
+                    listOf(
+                        SpecWithoutTests("p.Custom", "src/test/kotlin/Custom.kt", 4, "FunSpec"),
+                        SpecWithoutTests("p.Empty", "src/test/kotlin/Empty.kt", 3, "FunSpec"),
+                        SpecWithoutTests("Unknown", "src/test/kotlin/Unknown.kt", 1, null),
+                    )
+            } finally {
+                deleteRecursively(dir)
+            }
+        }
+
+        test("tells where the tests of such a specification are, when they are in another declaration") {
+            val imports = "package p\nimport io.kotest.core.spec.style.FunSpec\n"
+            val dir =
+                newProject(
+                    "src/test/kotlin/A.kt" to "${imports}class A : FunSpec(body())",
+                    "src/test/kotlin/B.kt" to "${imports}class B : FunSpec(Bodies.main)",
+                    "src/test/kotlin/C.kt" to "${imports}class C : Contract()",
+                    "src/test/kotlin/D.kt" to "${imports}class D : FunSpec({ shared() })",
+                    "src/test/kotlin/Shared.kt" to
+                        "${imports}fun body(): FunSpec.() -> Unit = { test(\"a\") { } }\n" +
+                        "object Bodies { val main: FunSpec.() -> Unit = { test(\"b\") { } } }\n" +
+                        "abstract class Contract : FunSpec({ test(\"c\") { } })\nfun FunSpec.shared() { test(\"d\") { } }",
+                )
+            try {
+                val summary = KotSniffRunner(KotSniffEngine.createDefault()).scanDirectory(dir)
+                summary.specsWithoutTests.map { it.spec to it.testsDeclaredIn } shouldBe
+                    listOf(
+                        "p.A" to listOf("p.body"),
+                        "p.B" to listOf("p.Bodies.main"),
+                        "p.C" to listOf("p.Contract"),
+                        "p.D" to listOf("p.shared"),
+                    )
+                summary.sources.tests shouldBe 4
             } finally {
                 deleteRecursively(dir)
             }

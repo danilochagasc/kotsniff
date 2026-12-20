@@ -23,6 +23,7 @@ import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtSuperExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtTypeReference
@@ -72,6 +73,20 @@ object CallSites {
             hasTrailingLambda = false,
             // `User::verify` is a member or an extension of User, whose instance is given later.
             receiver = if (receiver is Receiver.Named) Receiver.Typed(receiver.name) else receiver,
+            enclosingClasses = enclosingClassPaths(reference),
+            offset = reference.textOffset,
+        )
+    }
+
+    /** The function or lambda that a name used as a value may stand for: `FunSpec(body)`, `FunSpec(Bodies.main)`. */
+    fun ofValue(reference: KtNameReferenceExpression): CallSite {
+        val qualified = (reference.parent as? KtQualifiedExpression)?.takeIf { it.selectorExpression === reference }
+        return CallSite(
+            name = reference.getReferencedName(),
+            argumentCount = null,
+            argumentNames = emptyList(),
+            hasTrailingLambda = false,
+            receiver = qualified?.receiverExpression?.let(::receiver) ?: Receiver.None,
             enclosingClasses = enclosingClassPaths(reference),
             offset = reference.textOffset,
         )

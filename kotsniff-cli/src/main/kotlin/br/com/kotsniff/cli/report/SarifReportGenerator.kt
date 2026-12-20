@@ -82,6 +82,7 @@ class SarifReportGenerator : ReportGenerator {
                             putJsonObject("properties") {
                                 put("instances", report.instances)
                                 put("occurrences", report.occurrences)
+                                put("specsWithoutTests", report.specsWithoutTests.size)
                                 report.toolCommit?.let { put("toolCommit", it) }
                                 putJsonArray("failedFiles") {
                                     report.failedFiles.forEach { failed ->

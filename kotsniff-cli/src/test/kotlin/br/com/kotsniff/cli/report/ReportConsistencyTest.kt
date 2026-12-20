@@ -6,6 +6,7 @@ import br.com.kotsniff.core.enums.ExclusionReason
 import br.com.kotsniff.core.enums.Severity
 import br.com.kotsniff.core.enums.TestSmell
 import br.com.kotsniff.core.models.ExcludedCandidate
+import br.com.kotsniff.core.models.SpecWithoutTests
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -134,6 +135,24 @@ class ReportConsistencyTest :
             text shouldContain "Test '&lt;b>x&lt;/b>' waits"
             text shouldContain "Block: &lt;b>x&lt;/b> y\n"
             text.lines().count { it.startsWith("````") } shouldBe 2
+        }
+
+        test("every format states how many specifications have no recognised tests; JSON lists them") {
+            val specs = listOf("a.A", "a.B").map { SpecWithoutTests(it, "src/${it.last()}.kt", 3, "FunSpec") }
+            val lost = report.copy(specsWithoutTests = specs)
+            listOf(MarkdownReportGenerator(), TextReportGenerator(), HtmlReportGenerator()).forEach { generator ->
+                val file = tempFile(".out")
+                generator.generate(lost, file, file.parentFile)
+                file.readText() shouldContain "Specifications without recognised tests: 2"
+            }
+            val sarif = tempFile(".sarif")
+            SarifReportGenerator().generate(lost, sarif, sarif.parentFile)
+            sarif.readText() shouldContain "\"specsWithoutTests\": 2"
+            val json = tempFile(".json")
+            JsonReportGenerator().generate(lost, json, json.parentFile)
+            val listed = Json.parseToJsonElement(json.readText()).jsonObject["specsWithoutTests"]!!.jsonArray
+            listed.map { it.jsonObject["spec"]!!.jsonPrimitive.content } shouldBe listOf("a.A", "a.B")
+            listed.first().jsonObject.keys shouldBe setOf("spec", "filePath", "line", "style", "testsDeclaredIn")
         }
 
         test("every format tells which files could not be analysed, where and why") {

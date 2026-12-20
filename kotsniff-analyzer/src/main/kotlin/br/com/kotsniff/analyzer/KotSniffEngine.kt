@@ -3,20 +3,26 @@ package br.com.kotsniff.analyzer
 import br.com.kotsniff.analyzer.detectors.Detection
 import br.com.kotsniff.analyzer.detectors.DetectionContext
 import br.com.kotsniff.analyzer.detectors.TestSmellDetector
+import br.com.kotsniff.analyzer.index.CallSites
 import br.com.kotsniff.analyzer.index.FileSummarizer
 import br.com.kotsniff.analyzer.index.FileSummary
 import br.com.kotsniff.analyzer.index.ProjectIndex
 import br.com.kotsniff.analyzer.index.TestCode
 import br.com.kotsniff.analyzer.parser.KotlinParser
 import br.com.kotsniff.analyzer.parser.SyntaxError
+import br.com.kotsniff.analyzer.visitors.KotestBlock
 import br.com.kotsniff.analyzer.visitors.KotestBlockExtractor
 import br.com.kotsniff.core.enums.Severity
 import br.com.kotsniff.core.enums.TestSmell
 import br.com.kotsniff.core.models.CodeLocation
 import br.com.kotsniff.core.models.Diagnostic
 import br.com.kotsniff.core.models.ExcludedCandidate
+import br.com.kotsniff.core.models.SpecWithoutTests
 import br.com.kotsniff.core.models.TestBlockInfo
+import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtFile
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 
 /**
  * The outcome of analysing a single file.
@@ -25,12 +31,15 @@ import org.jetbrains.kotlin.psi.KtFile
  * @property syntaxError Why the file could not be parsed, or `null` when it is valid.
  * @property excluded Candidates discarded by a documented rule.
  * @property blocks Tests and containers declared in the file, in source order.
+ * @property specsWithoutTests Specifications of the file in which no test was recognised. Their
+ *   `testsDeclaredIn` has every declaration they use: whether it has tests is only known after all the files.
  */
 data class FileAnalysisResult(
     val diagnostics: List<Diagnostic>,
     val syntaxError: SyntaxError? = null,
     val excluded: List<ExcludedCandidate> = emptyList(),
     val blocks: List<TestBlockInfo> = emptyList(),
+    val specsWithoutTests: List<SpecWithoutTests> = emptyList(),
 ) {
     val hasSyntaxErrors: Boolean get() = syntaxError != null
 }
@@ -118,7 +127,20 @@ class KotSniffEngine(
                     compareBy(LOCATION_ORDER, ExcludedCandidate::location).thenBy { it.ruleId },
                 ),
             blocks = extractor.foundTests.map { it.info },
+            specsWithoutTests = extractor.specsWithoutTests.map { withoutTests(it, summary, projectIndex) },
         )
+    }
+
+    private fun withoutTests(
+        spec: KotestBlock,
+        file: FileSummary,
+        index: ProjectIndex,
+    ): SpecWithoutTests {
+        val declaration = spec.body as KtClassOrObject
+        val calls = FileSummarizer.callsIn(declaration).map { it.second }
+        val values = declaration.collectDescendantsOfType<KtNameReferenceExpression>().map(CallSites::ofValue)
+        val used = index.declarationsUsedBy(spec.info.spec.removePrefix("${file.imports.packageName}."), calls + values, file)
+        return with(spec.info) { SpecWithoutTests(this.spec, filePath, line, style, (used - this.spec).sorted()) }
     }
 
     /** Analyses [files] as one project, with both passes. Results are in the order of [files]. */
