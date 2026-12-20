@@ -220,10 +220,12 @@ class KotSniffRunnerTest :
                     "src/test/kotlin/B.kt" to "${imports}class B : FunSpec(Bodies.main)",
                     "src/test/kotlin/C.kt" to "${imports}class C : Contract()",
                     "src/test/kotlin/D.kt" to "${imports}class D : FunSpec({ shared() })",
+                    "src/test/kotlin/E.kt" to "${imports}class E : FunSpec({ include(factory) })",
                     "src/test/kotlin/Shared.kt" to
                         "${imports}fun body(): FunSpec.() -> Unit = { test(\"a\") { } }\n" +
                         "object Bodies { val main: FunSpec.() -> Unit = { test(\"b\") { } } }\n" +
-                        "abstract class Contract : FunSpec({ test(\"c\") { } })\nfun FunSpec.shared() { test(\"d\") { } }",
+                        "abstract class Contract : FunSpec({ test(\"c\") { } })\nfun FunSpec.shared() { test(\"d\") { } }\n" +
+                        "val factory = funSpec { test(\"e\") { } }",
                 )
             try {
                 val summary = KotSniffRunner(KotSniffEngine.createDefault()).scanDirectory(dir)
@@ -233,8 +235,9 @@ class KotSniffRunnerTest :
                         "p.B" to listOf("p.Bodies.main"),
                         "p.C" to listOf("p.Contract"),
                         "p.D" to listOf("p.shared"),
+                        "p.E" to listOf("p.factory"),
                     )
-                summary.sources.tests shouldBe 4
+                summary.sources.tests shouldBe 5
             } finally {
                 deleteRecursively(dir)
             }

@@ -278,13 +278,18 @@ class ProjectIndex(
         name: String,
         file: FileSummary,
     ): Boolean {
-        val visible = listOf(qualify(file.imports.packageName, name)) + file.imports.wildcards.map { "$it.$name" }
-        return file.imports
-            .originsOf(name)
-            .ifEmpty { visible }
-            .firstNotNullOfOrNull { topLevelProperties[it] }
-            ?.all { it.isText } == true
+        val declared = visibleNames(name, file).firstNotNullOfOrNull { topLevelProperties[it] }
+        return declared?.all { it.isText } == true
     }
+
+    /** Qualified names that the top-level declaration called [name] in [file] may have, in the order of Kotlin. */
+    private fun visibleNames(
+        name: String,
+        file: FileSummary,
+    ): List<String> =
+        file.imports.originsOf(name).ifEmpty {
+            listOf(qualify(file.imports.packageName, name)) + file.imports.wildcards.map { "$it.$name" }
+        }
 
     // ---------------------------------------------------------------- classes
 
@@ -348,7 +353,8 @@ class ProjectIndex(
 
     /**
      * Qualified names of the declarations of the project that may hold the tests of the specification [name]:
-     * its base classes, and the functions and lambdas in variables that it uses.
+     * its base classes, the functions and lambdas in variables that it uses, and the names it uses as values,
+     * which may be factories (`include(shared)`) and are not looked up.
      */
     fun declarationsUsedBy(
         name: String,
@@ -356,7 +362,8 @@ class ProjectIndex(
         file: FileSummary,
     ): Set<String> {
         val bases = findClass(name, file)?.let(::hierarchyOf).orEmpty().map { it.qualifiedName }
-        return (bases + calls.flatMap { resolve(it, file) }.map { it.qualifiedName }).toSet()
+        val values = calls.filter { it.receiver == Receiver.None && it.argumentCount == null }.flatMap { visibleNames(it.name, file) }
+        return (bases + values + calls.flatMap { resolve(it, file) }.map { it.qualifiedName }).toSet()
     }
 
     /** Whether [call] runs a function of the project, other than the one of Kotest, whose sources may be analysed. */
