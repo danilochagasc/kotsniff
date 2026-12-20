@@ -2,6 +2,7 @@ package br.com.kotsniff.analyzer.index
 
 import br.com.kotsniff.analyzer.assertions.AssertionRecognizer
 import br.com.kotsniff.analyzer.index.CallSites.functionType
+import br.com.kotsniff.analyzer.index.CallSites.isText
 import br.com.kotsniff.analyzer.index.CallSites.simpleName
 import br.com.kotsniff.analyzer.utils.calleeName
 import br.com.kotsniff.analyzer.utils.children
@@ -27,7 +28,9 @@ import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtStringTemplateExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.psi.psiUtil.containingClassOrObject
 
 /** First pass: reduces a syntax tree to the [FileSummary] needed to resolve names between files. */
 class FileSummarizer(
@@ -51,6 +54,7 @@ class FileSummarizer(
                     file.collectDescendantsOfType<KtProperty>().mapNotNull { source.summarizeLambda(it) },
             classes = file.collectDescendantsOfType<KtClassOrObject>().mapNotNull { source.summarizeClass(it) },
             isTestCode = isTestCode,
+            properties = file.collectDescendantsOfType<KtCallableDeclaration>().mapNotNull { source.summarizeProperty(it) },
         )
     }
 
@@ -85,6 +89,21 @@ class FileSummarizer(
                 isTestCode = isTestCode,
             )
         }
+
+        fun summarizeProperty(declaration: KtCallableDeclaration): PropertySummary? {
+            val isProperty =
+                (declaration is KtProperty && !declaration.isLocal) || (declaration is KtParameter && declaration.hasValOrVar())
+            if (!isProperty) return null
+            return PropertySummary(
+                name = declaration.name ?: return null,
+                packageName = imports.packageName,
+                owner = declaration.containingClassOrObject?.let { CallSites.classPath(it) ?: return null },
+                isText = declaration.isText(),
+            )
+        }
+
+        private fun KtCallableDeclaration.isText(): Boolean =
+            typeReference?.isText() ?: ((this as? KtProperty)?.initializer is KtStringTemplateExpression)
 
         fun summarizeFunction(function: KtNamedFunction): FunctionSummary? {
             val parameters = function.valueParameters

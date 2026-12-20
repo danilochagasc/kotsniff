@@ -92,7 +92,8 @@ object CallSites {
             .distinct()
             .toList()
 
-    private fun receiver(expression: KtExpression): Receiver =
+    /** What the file tells about the object denoted by [expression]. */
+    fun receiver(expression: KtExpression): Receiver =
         when (expression) {
             is KtThisExpression, is KtSuperExpression -> Receiver.Self
             is KtNameReferenceExpression -> variableOrName(expression)
@@ -187,6 +188,9 @@ object CallSites {
         while (element is KtNullableType) element = element.innerType
         return element as? KtFunctionType
     }
+
+    /** Whether the type is `String`. Text that may be null cannot name a block. */
+    fun KtTypeReference.isText(): Boolean = (typeElement as? KtUserType)?.referencedName == "String"
 
     private fun KtTypeReference.userType(): KtUserType? {
         var element = typeElement

@@ -26,6 +26,9 @@ import org.jetbrains.kotlin.psi.KtNamedFunction
  * candidates are recorded. A helper that may finish without asserting (`if (isRelease) x shouldBe y`)
  * still excludes the finding, and the exclusion is marked with [ASSERTION_MAY_NOT_RUN].
  *
+ * When the body of the test is not available (`test("name", body)`), nothing is known about its assertions:
+ * the test is excluded with [ExclusionReason.BODY_NOT_ANALYSED].
+ *
  * A lambda argument is assumed to execute, so an assertion inside one counts.
  */
 class UnknownTestDetector : TestSmellDetector {
@@ -45,6 +48,7 @@ class UnknownTestDetector : TestSmellDetector {
         val helpers = verdicts.mapNotNull { (call, verdict) -> (verdict as? HelperVerdict.Asserts)?.let { call to it } }
         val helper = helpers.firstOrNull { (_, verdict) -> verdict.isCertain } ?: helpers.firstOrNull()
         if (helper != null) return Detection(excluded = listOf(exclusion(testBlock, helper.first, helper.second, context)))
+        if (!testBlock.isBodyAvailable) return Detection(excluded = listOf(bodyNotAnalysed(testBlock, context)))
         val ambiguous = verdicts.firstNotNullOfOrNull { it.second as? HelperVerdict.Ambiguous }
         return Detection(diagnostics = listOf(diagnostic(testBlock, ambiguous, context)))
     }
@@ -72,6 +76,18 @@ class UnknownTestDetector : TestSmellDetector {
                 },
         )
     }
+
+    private fun bodyNotAnalysed(
+        testBlock: KotestBlock,
+        context: DetectionContext,
+    ) = ExcludedCandidate(
+        ruleId = UNKNOWN_TEST,
+        reason = ExclusionReason.BODY_NOT_ANALYSED,
+        explanation = "The body of the test is given by '${testBlock.body.text.lineSequence().first()}', which was not analysed.",
+        location = testBlock.originalExpression.toCodeLocation(context.filePath),
+        codeSnippet = testBlock.originalExpression.text,
+        relatedLocations = listOf(testBlock.body.toCodeLocation(context.filePath)),
+    )
 
     private fun diagnostic(
         testBlock: KotestBlock,

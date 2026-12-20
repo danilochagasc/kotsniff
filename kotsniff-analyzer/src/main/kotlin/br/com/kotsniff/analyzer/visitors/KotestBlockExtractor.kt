@@ -12,6 +12,8 @@ import br.com.kotsniff.analyzer.utils.explicitReceiver
 import br.com.kotsniff.analyzer.utils.toCodeLocation
 import br.com.kotsniff.analyzer.utils.trailingLambda
 import br.com.kotsniff.analyzer.utils.unwrapped
+import br.com.kotsniff.analyzer.utils.withReceiver
+import br.com.kotsniff.analyzer.utils.writtenName
 import br.com.kotsniff.analyzer.vocabulary.KotestDsl
 import br.com.kotsniff.analyzer.vocabulary.SpecStyle
 import br.com.kotsniff.core.models.BlockKind
@@ -21,6 +23,7 @@ import org.jetbrains.kotlin.psi.KtAnnotated
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
+import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtElement
@@ -28,6 +31,7 @@ import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
@@ -52,6 +56,8 @@ import org.jetbrains.kotlin.psi.psiUtil.containingClassOrObject
  * - the same with a configuration: `test("name").config(...) { }`, `"name".config(...) - { }` and, for
  *   KotlinTest, `test("name") { }.config(...)`;
  * - data-driven blocks: `withData(...) { }`, a container if it declares blocks and a test otherwise;
+ * - a body inside the parentheses, in a variable or in a function of the file: `test("name", body)`;
+ * - names that are not literals, when they are certainly text: `("a" + b) { }`, `case.name { }` (see [TextEvidence]);
  * - methods annotated with `@Test`, in AnnotationSpec.
  *
  * When the style is unknown (the base class is not in the analysed sources), every style's names are
@@ -78,6 +84,7 @@ class KotestBlockExtractor(
 
     private lateinit var file: FileSummary
     private lateinit var project: ProjectIndex
+    private lateinit var text: TextEvidence
     private var context: Context? = null
 
     /** The specification or factory being visited and the containers opened so far. */
@@ -92,6 +99,7 @@ class KotestBlockExtractor(
     override fun visitKtFile(file: KtFile) {
         this.file = summary ?: FileSummarizer().summarize(file, file.name)
         project = index ?: ProjectIndex(listOf(this.file))
+        text = TextEvidence(project, this.file)
         super.visitKtFile(file)
     }
 
@@ -208,7 +216,19 @@ class KotestBlockExtractor(
         val form: Form,
         val enablement: Enablement,
         val hasVirtualTime: Boolean? = null,
+        val source: BodySource = BodySource.IN_PLACE,
     )
+
+    private enum class BodySource {
+        /** The lambda written in the declaration. */
+        IN_PLACE,
+
+        /** A lambda or function in another place of the file. */
+        ELSEWHERE,
+
+        /** An expression that the analysis does not follow. */
+        UNAVAILABLE,
+    }
 
     /** `"name" - { }`, `"name" should { }` and `"name".config(...) - { }`. */
     private fun infixDeclaration(
@@ -221,16 +241,33 @@ class KotestBlockExtractor(
         val body = expression.right?.unwrapped() as? KtLambdaExpression ?: return null
         val left = expression.left ?: return null
         val config = (left as? KtQualifiedExpression)?.let(::configCall)
-        val name = (if (config != null) left.receiverExpression else left) as? KtStringTemplateExpression ?: return null
+        val name = containerName(if (config != null) left.receiverExpression else left, context) ?: return null
         return Declaration(
-            name = name.content(),
+            name = name,
             body = body,
             expression = expression,
             form = Form.CONTAINER,
-            enablement = enablementOf(name.content(), operator, config),
+            enablement = enablementOf(name, operator, config),
             hasVirtualTime = config?.let(BlockConfiguration::virtualTimeOf),
         )
     }
+
+    /**
+     * Name of a container declared with an operator. In FreeSpec, subtracting a lambda has no other meaning;
+     * in WordSpec, `x should { }` may be an assertion, so the name must be text.
+     */
+    private fun containerName(
+        name: KtExpression,
+        context: Context,
+    ): String? =
+        when {
+            name is KtStringTemplateExpression -> name.content()
+            context.style == SpecStyle.FREE -> name.text
+            context.style == null && !name.hasLiteral() -> null
+            else -> name.text.takeIf { text.isText(name) }
+        }
+
+    private fun KtExpression.hasLiteral(): Boolean = collectDescendantsOfType<KtStringTemplateExpression>().isNotEmpty()
 
     /** `test("name").config(...) { }`, `"name".config(...) { }` and `test("name") { }.config(...)`. */
     private fun configuredDeclaration(
@@ -258,7 +295,8 @@ class KotestBlockExtractor(
                 }
 
                 else -> {
-                    return null
+                    if (context.style?.stringInvoke != true || !text.isText(target)) return null
+                    Triple(target.text, Form.TEST, null)
                 }
             }
         return Declaration(
@@ -286,31 +324,116 @@ class KotestBlockExtractor(
             form = Form.TEST,
             enablement = if (isDisabledByName) declared.enablement else BlockConfiguration.enablementOf(config),
             hasVirtualTime = BlockConfiguration.virtualTimeOf(config),
+            source = declared.source,
         )
     }
 
-    /** `"name" { }`, `test("name") { }` and `withData(...) { }`. */
+    /** `"name" { }`, `test("name") { }`, `test("name", body)` and `withData(...) { }`. */
     private fun callDeclaration(
         call: KtCallExpression,
         context: Context,
     ): Declaration? {
-        val body = call.trailingLambda() ?: return null
-        val callee = call.calleeExpression
-        val (name, form, function) =
-            if (callee is KtStringTemplateExpression) {
-                if (call.valueArgumentList != null) return null
-                val form =
-                    when {
-                        context.acceptsStringInvoke() -> Form.TEST
-                        context.style?.stringContainer == true -> Form.CONTAINER
-                        else -> return null
-                    }
-                Triple(callee.content(), form, null)
-            } else {
-                named(call, context) ?: return null
-            }
-        return Declaration(name, body, call, form, enablementOf(name, function, config = null))
+        textInvocation(call, context)?.let { return it }
+        val (name, form, function) = named(call, context) ?: return null
+        val (body, source) = bodyOf(call) ?: return null
+        // Without the style, only a lambda tells a declaration from any other call.
+        if (context.style == null && source != BodySource.IN_PLACE) return null
+        return Declaration(name, body, call, form, enablementOf(name, function, config = null), source = source)
     }
+
+    /** `"name" { }`, `("a" + b) { }`, `name { }` and `case.name { }`: the invocation of a text. */
+    private fun textInvocation(
+        call: KtCallExpression,
+        context: Context,
+    ): Declaration? {
+        val body = call.trailingLambda() ?: return null
+        if (call.valueArgumentList != null) return null
+        val form =
+            when {
+                context.acceptsStringInvoke() -> Form.TEST
+                context.style?.stringContainer == true -> Form.CONTAINER
+                else -> return null
+            }
+        val (name, expression) = invokedText(call, context) ?: return null
+        return Declaration(name, body, expression, form, enablementOf(name, function = null, config = null))
+    }
+
+    /** The text that [call] invokes, as a name, and the whole expression. */
+    private fun invokedText(
+        call: KtCallExpression,
+        context: Context,
+    ): Pair<String, KtExpression>? {
+        val callee = call.calleeExpression ?: return null
+        val receiver = call.explicitReceiver()
+        return when {
+            callee is KtStringTemplateExpression -> callee.content() to call
+            context.style == null && !callee.hasLiteral() -> null
+            callee is KtNameReferenceExpression && project.declaresFunction(callee.getReferencedName()) -> null
+            receiver == null -> (callee.unwrapped().nameOrText() to call).takeIf { text.isText(callee) }
+            callee !is KtNameReferenceExpression || !text.isTextProperty(receiver, callee.getReferencedName()) -> null
+            else -> "${receiver.text}.${callee.text}" to call.withReceiver()
+        }
+    }
+
+    private fun KtExpression.nameOrText(): String = (this as? KtStringTemplateExpression)?.content() ?: text
+
+    /** The body that [call] gives to the block: the trailing lambda or the last argument. */
+    private fun bodyOf(call: KtCallExpression): Pair<KtElement, BodySource>? {
+        call.trailingLambda()?.let { return it to BodySource.IN_PLACE }
+        val arguments = call.valueArgumentList?.arguments.orEmpty()
+        // With a single argument, the body comes later: `test("name").config(...) { }`.
+        if (arguments.size < 2) return null
+        val argument = arguments.firstOrNull { it.writtenName == KotestDsl.BODY_PARAMETER } ?: arguments.last()
+        val value = argument.getArgumentExpression()?.unwrapped() ?: return null
+        functionBody(value)?.let { return it to BodySource.IN_PLACE }
+        val mayBeFunction =
+            value is KtNameReferenceExpression || value is KtCallableReferenceExpression ||
+                value is KtCallExpression || value is KtQualifiedExpression
+        if (!mayBeFunction || argument.isSpread) return null
+        if (CallSites.of(call)?.let { project.isDeclaredByProject(it, file) } != false) return null
+        return declaredBody(value)?.let { it to BodySource.ELSEWHERE } ?: (value to BodySource.UNAVAILABLE)
+    }
+
+    /** A lambda, or the body of an anonymous function. */
+    private fun functionBody(value: KtExpression?): KtElement? =
+        when (value) {
+            is KtLambdaExpression -> value
+            is KtNamedFunction -> value.bodyExpression
+            else -> null
+        }
+
+    /** The body kept in a variable of the file that never changes, or in the only function of the file with that name. */
+    private fun declaredBody(value: KtExpression): KtElement? =
+        when (value) {
+            is KtNameReferenceExpression -> {
+                val variable = CallSites.findDeclaration(value.getReferencedName(), value) as? KtProperty
+                functionBody(variable?.takeUnless { it.isVar }?.initializer?.unwrapped())
+            }
+
+            is KtCallableReferenceExpression -> {
+                val name = value.callableReference.getReferencedName()
+                val functions = value.containingFile.collectDescendantsOfType<KtNamedFunction> { it.name == name }
+                functions.singleOrNull()?.takeIf { value.receiverExpression == null }?.bodyExpression
+            }
+
+            else -> {
+                null
+            }
+        }
+
+    /** Whether code outside the block declares other blocks when it runs as the body of one in [context]. */
+    private fun declaresBlocks(
+        code: KtElement,
+        context: Context,
+    ): Boolean =
+        code.collectDescendantsOfType<KtExpression>().any { expression ->
+            when (expression) {
+                is KtBinaryExpression -> infixDeclaration(expression, context) != null
+                is KtQualifiedExpression -> configuredDeclaration(expression, context) != null
+                is KtCallExpression -> callDeclaration(expression, context) != null
+                else -> false
+            }
+        }
 
     /** Name, form and function of a call that declares a block in the current style. */
     private fun named(
@@ -418,6 +541,7 @@ class KotestBlockExtractor(
                 info = describe(declaration, current),
                 enablement = declaration.enablement,
                 hasVirtualTime = hasVirtualTime,
+                isBodyAvailable = declaration.source != BodySource.UNAVAILABLE,
             )
         blocks.add(block)
         if (declaration.form == Form.TEST) {
@@ -425,8 +549,9 @@ class KotestBlockExtractor(
             return
         }
         within(current.copy(containers = current.containers + block), visitChildren)
-        val declaresBlocks = blocks.size > position + 1
-        if (declaration.form == Form.DATA && declaresBlocks) {
+        if (declaration.form != Form.DATA) return
+        val isDeclaredElsewhere = declaration.source == BodySource.ELSEWHERE && declaresBlocks(declaration.body, current)
+        if (blocks.size > position + 1 || isDeclaredElsewhere) {
             blocks[position] = block.copy(isTerminal = false, info = block.info.copy(kind = BlockKind.CONTAINER))
         }
     }

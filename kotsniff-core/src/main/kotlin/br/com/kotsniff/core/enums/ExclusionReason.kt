@@ -13,6 +13,7 @@ enum class ExclusionReason(
     DIFFERENT_SCOPE("The repeated assertions are in different blocks, so the same text may refer to different values."),
     DIFFERENT_EXECUTION_FLOW("The repeated assertions run in different coroutines or threads."),
     ASSERTION_IN_HELPER("The test calls a helper function of the project that makes the assertion."),
+    BODY_NOT_ANALYSED("The body of the test is computed or declared in another file, so its assertions are not known."),
     VALUE_PRODUCING_CONDITIONAL("The conditional computes a value instead of choosing what the test does."),
     CONDITIONAL_EXECUTION("The test is enabled by a condition evaluated at run time; it is not permanently ignored."),
 }

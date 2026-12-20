@@ -42,6 +42,9 @@ object KotestDsl {
     /** Members of a spec that define the default configuration of its tests (a property and a function). */
     val SPEC_DEFAULT_CONFIG = setOf("defaultTestConfig", "defaultTestCaseConfig")
 
+    /** Name of the last parameter of the functions that declare a test: its body. */
+    const val BODY_PARAMETER = "test"
+
     const val TEST_ANNOTATION = "Test"
 
     /** Parameter of `AnnotationSpec.Test` that declares the exception the test must throw. */

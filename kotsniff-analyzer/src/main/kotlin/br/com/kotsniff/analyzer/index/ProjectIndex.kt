@@ -22,6 +22,9 @@ class ProjectIndex(
     private val functionsByOwner =
         functions.filter { it.owner != null && it.visibleIn == null }.groupBy { qualify(it.packageName, it.owner.orEmpty()) }
     private val classesByQualifiedName = files.sortedBy { it.path }.flatMap { it.classes }.groupBy { it.qualifiedName }
+    private val properties = files.flatMap { it.properties }
+    private val propertiesByOwner = properties.filter { it.owner != null }.groupBy { qualify(it.packageName, it.owner.orEmpty()) }
+    private val topLevelProperties = properties.filter { it.owner == null }.groupBy { qualify(it.packageName, it.name) }
     private val hierarchies = ConcurrentHashMap<ClassSummary, List<ClassSummary>>()
 
     /** Keys of the functions that make an assertion, directly or through other functions. */
@@ -254,6 +257,34 @@ class ProjectIndex(
             .map { type -> functionsByOwner[type.qualifiedName].orEmpty().filter { it.name == call.name && it.accepts(call) } }
             .firstOrNull { it.isNotEmpty() }
             .orEmpty()
+
+    fun declaresFunction(name: String): Boolean = name in functionsByName
+
+    // ---------------------------------------------------------------- properties
+
+    /** Whether the property [name] of the class [type] is text; `null` when the project does not declare it. */
+    fun isTextProperty(
+        name: String,
+        type: String,
+        file: FileSummary,
+    ): Boolean? =
+        findClass(type, file)
+            ?.let(::hierarchyOf)
+            ?.firstNotNullOfOrNull { owner -> propertiesByOwner[owner.qualifiedName]?.firstOrNull { it.name == name } }
+            ?.isText
+
+    /** Whether [name], used without a receiver in [file], is a top-level property of the project declared as text. */
+    fun isTextVariable(
+        name: String,
+        file: FileSummary,
+    ): Boolean {
+        val visible = listOf(qualify(file.imports.packageName, name)) + file.imports.wildcards.map { "$it.$name" }
+        return file.imports
+            .originsOf(name)
+            .ifEmpty { visible }
+            .firstNotNullOfOrNull { topLevelProperties[it] }
+            ?.all { it.isText } == true
+    }
 
     // ---------------------------------------------------------------- classes
 

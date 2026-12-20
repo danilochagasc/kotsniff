@@ -12,6 +12,20 @@ data class FileSummary(
     val functions: List<FunctionSummary>,
     val classes: List<ClassSummary>,
     val isTestCode: Boolean,
+    val properties: List<PropertySummary> = emptyList(),
+)
+
+/**
+ * A property of a file, class or object, including the ones declared in a primary constructor.
+ *
+ * @property owner Path of the declaring class; companion members belong to the outer class.
+ * @property isText Whether it is declared as `String` (not `String?`), or initialised with a string literal.
+ */
+data class PropertySummary(
+    val name: String,
+    val packageName: String,
+    val owner: String?,
+    val isText: Boolean,
 )
 
 /**
