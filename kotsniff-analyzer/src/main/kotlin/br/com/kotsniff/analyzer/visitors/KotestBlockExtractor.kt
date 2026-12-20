@@ -316,7 +316,7 @@ class KotestBlockExtractor(
         function: String,
     ): Boolean =
         file.imports.mayComeFrom(function, KotestDsl.ROOT_PACKAGES) &&
-            CallSites.of(call)?.let { project.resolve(it, file).isEmpty() } == true
+            CallSites.of(call)?.let { project.isDeclaredByProject(it, file) } == false
 
     private fun factoryStyle(call: KtCallExpression): SpecStyle? {
         val function = call.calleeName() ?: return null

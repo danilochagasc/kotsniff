@@ -114,6 +114,22 @@ enum class SpecStyle(
             ofClass(simpleName)
                 ?: entries.firstOrNull { simpleName.startsWith(it.className) }?.takeIf { DECLARING_SCOPES.any(simpleName::endsWith) }
 
+        /**
+         * The style whose base class is [qualifiedName]. Only the package of the library counts: a class of the
+         * project that happens to be called `FunSpec` is not a style.
+         */
+        fun ofLibraryClass(qualifiedName: String): SpecStyle? {
+            val name = qualifiedName.substringAfterLast('.')
+            return when (qualifiedName.substringBeforeLast('.', "")) {
+                KOTEST_STYLES -> ofClass(name)
+                KOTLINTEST_STYLES -> ofClass(name.removePrefix("Abstract"))
+                else -> null
+            }
+        }
+
+        private const val KOTEST_STYLES = "io.kotest.core.spec.style"
+        private const val KOTLINTEST_STYLES = "io.kotlintest.specs"
+
         private val DECLARING_SCOPES = listOf("RootScope", "ContainerScope")
 
         /**

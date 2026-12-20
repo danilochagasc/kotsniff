@@ -1,5 +1,6 @@
 package br.com.kotsniff.analyzer.index
 
+import br.com.kotsniff.analyzer.vocabulary.AssertionVocabulary
 import br.com.kotsniff.analyzer.vocabulary.KotestDsl
 import br.com.kotsniff.analyzer.vocabulary.SpecStyle
 import java.util.concurrent.ConcurrentHashMap
@@ -71,7 +72,9 @@ class ProjectIndex(
         val resolved = resolve(call, file)
         val membersMayApply = call.receiver == Receiver.Unknown && origins.isEmpty()
         // With an unknown receiver, a member with this name in any class may be the target.
-        return if (resolved.isEmpty() && membersMayApply) membersNamed(call) else resolved
+        val candidates = if (resolved.isEmpty() && membersMayApply) membersNamed(call) else resolved
+        // The sources of the library may be analysed too: its own declaration changes nothing.
+        return candidates.filterNot { AssertionVocabulary.isLibraryDeclaration(it.name, it.packageName) }
     }
 
     private fun findAssertingFunctions(): Set<String> {
@@ -299,12 +302,24 @@ class ProjectIndex(
     }
 
     /**
-     * Whether a class is a Kotest specification, following its supertypes across files.
+     * Whether a class is a Kotest specification, following its supertypes across files. The classes of
+     * Kotest that define the styles may be among the analysed files; they are not specifications themselves.
      *
      * @return the style, [SpecResolution.UnknownStyle] when only the name suggests a specification,
      *   or `null` when it is not one.
      */
-    fun specOf(type: ClassSummary): SpecResolution? = hierarchyOf(type).firstNotNullOfOrNull(::externalSpec)
+    fun specOf(type: ClassSummary): SpecResolution? = if (libraryStyle(type) != null) null else styleOf(type)
+
+    private fun styleOf(type: ClassSummary): SpecResolution? =
+        hierarchyOf(type).firstNotNullOfOrNull { ancestor -> libraryStyle(ancestor) ?: externalSpec(ancestor) }
+
+    private fun libraryStyle(type: ClassSummary): SpecResolution? = SpecStyle.ofLibraryClass(type.qualifiedName)?.let(SpecResolution::Known)
+
+    /** Whether [call] runs a function of the project, other than the one of Kotest, whose sources may be analysed. */
+    fun isDeclaredByProject(
+        call: CallSite,
+        file: FileSummary,
+    ): Boolean = resolve(call, file).any { !KotestDsl.isInLibrary(it.packageName) }
 
     /**
      * Style in which a function or a lambda with the receiver [type] (`fun FunSpec.shared() { }`) declares
@@ -317,8 +332,11 @@ class ProjectIndex(
         file: FileSummary,
     ): SpecResolution? {
         val declared = findClass(type, file)
-        if (declared != null) return specOf(declared)
-        val qualifiedName = file.imports.expand(type)
+        val ofProject = declared?.let(::styleOf)
+        if (ofProject != null) return ofProject
+        val qualifiedName = declared?.qualifiedName ?: file.imports.expand(type)
+        // A class of the project that only looks like a scope of Kotest.
+        if (declared != null && !KotestDsl.isInLibrary(qualifiedName)) return null
         val isImported = KotestDsl.isInLibrary(qualifiedName)
         if (!isImported && file.imports.originsOf(type.substringBefore('.')).isNotEmpty()) return null
         val style = SpecStyle.ofReceiver(qualifiedName.substringAfterLast('.')) ?: kotlinTestStyle(qualifiedName, file)

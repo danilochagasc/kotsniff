@@ -117,6 +117,21 @@ object AssertionVocabulary {
 
     fun isFluentConfiguration(name: String): Boolean = name in FLUENT_CONFIGURATION
 
+    /**
+     * Whether a function [name] declared in [packageName] is the library function that the vocabulary
+     * describes. It matters when the sources of a library are analysed with its own tests.
+     */
+    fun isLibraryDeclaration(
+        name: String,
+        packageName: String,
+    ): Boolean {
+        val libraries =
+            standalonePackages(name) + blockPackages(name) + importedPackages(name) + fluentPackages(name) +
+                (if (isMatcherName(name)) KotestDsl.ROOT_PACKAGES else emptySet()) +
+                (if (name in AMBIGUOUS_QUANTIFIERS || name in BOOLEAN_PROPERTIES) PROPERTY_PACKAGES else emptySet())
+        return libraries.any { packageName == it || packageName.startsWith("$it.") }
+    }
+
     /** Classes and objects whose members are assertions, as in `Assertions.assertThrows(...)`. */
     private val ASSERTION_CLASSES = setOf("Assertions", "Assert", "AssertionsForClassTypes", "AssertionsForInterfaceTypes")
 
