@@ -23,6 +23,7 @@ import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtThrowExpression
 
 /**
  * Recognises assertions and mock verifications by the **shape** of the call and the imports of the
@@ -33,7 +34,8 @@ import org.jetbrains.kotlin.psi.KtQualifiedExpression
  *   `assertEquals(a, b)`, `Assertions.assertThrows(...)`, `verify { }`. With any other receiver the
  *   same name is a method of the domain (`signature.verify(payload)`, `logger.error(...)`);
  * - fluent chains, taken as a whole: `assertThat(x).isEqualTo(y)`. `assertThat(x)` verifies nothing;
- * - boolean properties: `forAll<Int> { it + 0 == it }`.
+ * - boolean properties: `forAll<Int> { it + 0 == it }`;
+ * - an AssertionError thrown by the test itself, which is what `fail()` does.
  *
  * Functions that only run the assertions of their lambda (`assertSoftly`, `withClue`, `checkAll`,
  * inspectors, `eventually`, …) are not assertions: what counts is inside them.
@@ -66,6 +68,7 @@ class AssertionRecognizer(
     fun operandsOf(assertion: PsiElement): List<KtElement>? {
         if (match(assertion) == null) return null
         if (assertion is KtBinaryExpression) return listOfNotNull(assertion.left, assertion.right)
+        if (assertion is KtThrowExpression) return thrownCall(assertion)?.valueArguments.orEmpty().mapNotNull { it.getArgumentExpression() }
         val calls = chainOf(assertion as KtExpression)
         val first = calls.indexOfFirst(::startsFluentAssertion).takeIf { it >= 0 } ?: calls.lastIndex
         if (isMockVerification(calls[first])) return emptyList()
@@ -95,11 +98,29 @@ class AssertionRecognizer(
     /** Whether [element] itself is an assertion. */
     fun isAssertion(element: PsiElement): Boolean = match(element) != null
 
-    /** Whether [element] is a call that always fails the test: `fail("…")`, `Assertions.fail("…")`. */
+    /** Whether [element] always fails the test: `fail("…")`, `assertTrue(false)`, `throw AssertionError("…")`. */
     fun isFailure(element: PsiElement?): Boolean {
+        if (element is KtThrowExpression) return throwsAssertionError(element)
         val call = if (element is KtQualifiedExpression) element.selectorExpression else element
-        return call is KtCallExpression && isCalledAsAssertion(call) && originalName(call) in AssertionVocabulary.FAILURE_FUNCTIONS
+        return call is KtCallExpression && isCalledAsAssertion(call) &&
+            (originalName(call) in AssertionVocabulary.FAILURE_FUNCTIONS || isContradiction(call))
     }
+
+    private fun isContradiction(call: KtCallExpression): Boolean {
+        val failing = AssertionVocabulary.FAILING_ARGUMENTS[originalName(call)] ?: return false
+        return call.valueArguments.any { it.getArgumentExpression()?.text == failing }
+    }
+
+    private fun throwsAssertionError(expression: KtThrowExpression): Boolean {
+        val written = thrownCall(expression)?.calleeName() ?: return false
+        return when (imports.originalName(written)) {
+            AssertionVocabulary.ASSERTION_ERROR -> imports.mayComeFrom(written, AssertionVocabulary.ASSERTION_ERROR_PACKAGES)
+            AssertionVocabulary.FAILURE_FACTORY -> imports.isImportedFrom(written, KotestDsl.ROOT_PACKAGES)
+            else -> false
+        }
+    }
+
+    private fun thrownCall(expression: KtThrowExpression): KtCallExpression? = expression.thrownExpression as? KtCallExpression
 
     /** Whether [element] is `error("…")` of the standard library, which throws IllegalStateException. */
     fun isStandardError(element: PsiElement?): Boolean =
@@ -170,6 +191,10 @@ class AssertionRecognizer(
 
             is KtCallExpression -> {
                 if (element.explicitReceiver() == null) matchFluentChain(element) ?: matchCall(element) else null
+            }
+
+            is KtThrowExpression -> {
+                if (throwsAssertionError(element)) Match(element, call = null) else null
             }
 
             else -> {

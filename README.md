@@ -200,7 +200,7 @@ the metadata `pattern`:
 
 | `pattern` | Meaning |
 |---|---|
-| `EXPECTS_EXCEPTION` | the `try` ends with `fail()`, `error()` or `throw` (also `throw failure()` of Kotest), not caught by its own handlers: the test fails if the exception does not occur. **The only one that `shouldThrow` can replace without changing what is verified** |
+| `EXPECTS_EXCEPTION` | the `try` ends with `fail()`, `error()` or `throw`, not caught by its own handlers, or every handler only returns and one of these comes right after the `try`: the test fails if the exception does not occur. **The only one that `shouldThrow` can replace without changing what is verified** |
 | `VERIFIES_IF_THROWN` | a handler makes assertions, but the `try` passes if nothing is thrown |
 | `CAPTURES_OUTCOME` | the `try` is used as a value, or a handler assigns a variable read later; the effect depends on that use |
 | `RETHROWS` | a handler ends with `throw` |
@@ -319,6 +319,7 @@ In the last two, tests count once, where they are written, whatever the number o
   boolean result.
 - `assertSoftly`, `withClue`, `assertAll`, `checkAll`, `eventually`, data tables and collection
   inspectors only run the assertions inside them.
+- `throw AssertionError("…")` and `throw failure("…")` of Kotest count as `fail()` does; no other exception is an assertion.
 - `every { }`/`coEvery { }` is stubbing, not an assertion.
 
 The vocabulary was checked against the sources of Kotest 5.9.1 and 6.3.0, KotlinTest 2.0.7, 3.0.6,
@@ -419,7 +420,6 @@ repositories and is out of scope here.
   not followed, and neither are specifications created as anonymous objects (`object : FunSpec({ })`).
   Specifications without any recognised test are listed in `specsWithoutTests`.
 - A body in a variable declared without a type (`val body = { test("x") { } }`) opens no specification.
-- `throw AssertionError("…")` is not an assertion for Unknown Test.
 - Duplicate Assert does not follow a function kept in a variable and given to a query
   (`xs.map(save)`), nor a reference to a function of a library type (`files.map(File::delete)`).
 - A helper called on the receiver of a lambda (`robot { seesTitle() }`) is not followed: the test is
@@ -456,6 +456,9 @@ kotsniff -p <dir> -f json -o report.json
 - `specsWithoutTests` lists the specifications in which no test was recognised.
 - `try { …; throw failure("…") } catch (e: Exception)` expects an exception, because `failure` of Kotest creates
   an `AssertionError`; a `try` that ends with `shouldFail { }` does not.
+- `try { … } catch (e: X) { return }` followed by a failure also expects an exception, and `assertTrue(false)` and
+  `assertFalse(true)` count as failures.
+- Throwing an `AssertionError` is an assertion.
 
 ## Changes in 0.3.0
 

@@ -193,11 +193,17 @@ object AssertionVocabulary {
     /** Functions that throw unconditionally to mark that a point should not have been reached. */
     val FAILURE_FUNCTIONS = setOf("fail", "failBecauseExceptionWasNotThrown")
 
+    /** Literal that makes an assertion about a condition always fail: `assertTrue(false)`. */
+    val FAILING_ARGUMENTS = mapOf("assertTrue" to "false", "assertFalse" to "true")
+
+    const val ASSERTION_ERROR = "AssertionError"
+    val ASSERTION_ERROR_PACKAGES = setOf("kotlin", "java.lang")
+
     /** Function of Kotest that creates, without throwing it, the AssertionError of a failure: `throw failure("…")`. */
     const val FAILURE_FACTORY = "failure"
 
     /** Types that catch the AssertionError thrown by [FAILURE_FUNCTIONS]. */
-    val FAILURE_SUPERTYPES = setOf("AssertionError", "Error", "Throwable")
+    val FAILURE_SUPERTYPES = setOf(ASSERTION_ERROR, "Error", "Throwable")
 
     /**
      * Functions whose first argument is the expected value (kotlin.test and JUnit order). The last,

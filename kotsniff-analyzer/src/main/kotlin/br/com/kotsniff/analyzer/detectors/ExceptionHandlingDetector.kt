@@ -9,7 +9,6 @@ import br.com.kotsniff.analyzer.utils.calleeName
 import br.com.kotsniff.analyzer.utils.toCodeLocation
 import br.com.kotsniff.analyzer.visitors.KotestBlock
 import br.com.kotsniff.analyzer.vocabulary.AssertionVocabulary
-import br.com.kotsniff.analyzer.vocabulary.KotestDsl
 import br.com.kotsniff.core.enums.ExclusionReason
 import br.com.kotsniff.core.enums.TestSmell.EXCEPTION_HANDLING
 import br.com.kotsniff.core.models.Diagnostic
@@ -21,6 +20,7 @@ import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtThrowExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
@@ -106,6 +106,7 @@ class ExceptionHandlingDetector : TestSmellDetector {
         when {
             context.flow.runnerOf(expression, testBlock.body).runner == Runner.SUPPLIED -> Pattern.IN_SUPPLIED_FUNCTION
             failureOf(expression, context) != null && !catchesOwnFailure(expression, context) -> Pattern.EXPECTS_EXCEPTION
+            handlersSkipFailure(expression, context) -> Pattern.EXPECTS_EXCEPTION
             handlers(expression).any { asserts(it, context) } -> Pattern.VERIFIES_IF_THROWN
             capturesOutcome(expression, testBlock.body, context) -> Pattern.CAPTURES_OUTCOME
             handlers(expression).any { it.statements.lastOrNull() is KtThrowExpression } -> Pattern.RETHROWS
@@ -129,7 +130,27 @@ class ExceptionHandlingDetector : TestSmellDetector {
     ): KtExpression? =
         expression.tryBlock.statements
             .lastOrNull()
-            ?.takeIf { it is KtThrowExpression || context.assertions.isFailure(it) || context.assertions.isStandardError(it) }
+            ?.takeIf { fails(it, context) }
+
+    private fun fails(
+        statement: KtExpression,
+        context: DetectionContext,
+    ): Boolean = statement is KtThrowExpression || context.assertions.isFailure(statement) || context.assertions.isStandardError(statement)
+
+    /** `try { run() } catch (e: Foo) { return }` followed by `fail()`, which only the exception avoids. */
+    private fun handlersSkipFailure(
+        expression: KtTryExpression,
+        context: DetectionContext,
+    ): Boolean {
+        val statements = (expression.parent as? KtBlockExpression)?.statements ?: return false
+        val next = statements.getOrNull(statements.indexOf(expression) + 1) ?: return false
+        return fails(next, context) && handlers(expression).all(::onlyReturns)
+    }
+
+    private fun onlyReturns(handler: KtBlockExpression): Boolean {
+        val statement = handler.statements.singleOrNull()
+        return statement is KtReturnExpression && statement.returnedExpression == null
+    }
 
     /** Whether the failure raised at the end of the `try` is swallowed by one of its own handlers. */
     private fun catchesOwnFailure(
@@ -138,19 +159,9 @@ class ExceptionHandlingDetector : TestSmellDetector {
     ): Boolean {
         val failure = failureOf(expression, context) ?: return false
         val thrown = ((failure as? KtThrowExpression)?.thrownExpression as? KtCallExpression)?.calleeName()
-        val isError = context.assertions.isFailure(failure) || thrown.orEmpty().endsWith("Error") || isKotestFailure(thrown, context)
+        val isError = context.assertions.isFailure(failure) || thrown.orEmpty().endsWith("Error")
         val supertypes = if (isError) AssertionVocabulary.FAILURE_SUPERTYPES else EXCEPTION_SUPERTYPES
         return caughtTypes(expression).any { it in supertypes || it == thrown }
-    }
-
-    private fun isKotestFailure(
-        function: String?,
-        context: DetectionContext,
-    ): Boolean {
-        val imports = context.file.imports
-        return function != null &&
-            imports.originalName(function) == AssertionVocabulary.FAILURE_FACTORY &&
-            imports.isImportedFrom(function, KotestDsl.ROOT_PACKAGES)
     }
 
     private fun caughtTypes(expression: KtTryExpression): List<String> =
